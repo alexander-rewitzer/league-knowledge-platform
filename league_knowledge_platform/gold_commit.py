@@ -23,14 +23,19 @@ from .gold_history_codec import document, encode_history
 from .gold_events import operation_audits, derive_gold_events
 
 
-def _source_matches(result, source_configs):
-    source = load_integration_source(result.source_reference.source_id, **source_configs)
+def _validate_source_match(result, source):
     check(source.reference == result.source_reference and source.item_ids == frozenset(result.source_item_ids), "SOURCE_COMPATIBILITY")
     check((source.artifact.outcome.value == "NO_SOURCE_KNOWLEDGE") == (result.outcome == "NO_SOURCE_KNOWLEDGE"), "SOURCE_OUTCOME")
+
+
+def _source_matches(result, source_configs):
+    source = load_integration_source(result.source_reference.source_id, **source_configs)
+    _validate_source_match(result, source)
     return source
 
 
-def _reused(view, record):
+def _reused(view, record, source):
+    _validate_source_match(record, source)
     return GoldCommitResult(record, view.gold_reference, view.reference, True)
 
 
@@ -42,27 +47,27 @@ def commit_prepared_integration(result, *, gold_config=GoldConfig(), clock=None,
     """
     with history_errors():
         validate_prepared_integration(result)
-        _source_matches(result, source_configs)
+        source = _source_matches(result, source_configs)
         view = load_gold_history(gold_config)
         prior = view.find_integration(result.source_reference)
         if prior is not None:
-            return _reused(view, prior)
+            return _reused(view, prior, source)
         check(view.gold_reference == result.base_reference, "STALE_PREPARED_INTEGRATION")
         target = result.base_reference
         if result.would_change_gold:
-            routes = {d.document_id: f"{d.entity.namespace}/{d.entity.entity_key}/{d.domain_key}/{d.document_id}"
+            routes = {d.document_id: d.document_id
                       for d in result.candidate_snapshot.documents}
             target = stage_gold_snapshot(result.candidate_snapshot, config=gold_config,
                                          base=result.base_reference, routes=routes).reference
         with fs.publication_guard(gold_config.root):
             selector, loaded = _read_selection(gold_config)
             view = read_selected_history(gold_config, selector, loaded)
+            source = _source_matches(result, source_configs)
             prior = view.find_integration(result.source_reference)
             if prior is not None:
-                return _reused(view, prior)
+                return _reused(view, prior, source)
             check(loaded.reference == result.base_reference and loaded.snapshot == result.base_snapshot,
                   "STALE_PREPARED_INTEGRATION")
-            _source_matches(result, source_configs)
             check(_manifest(gold_config, target)[1] == result.candidate_snapshot, "STAGED_GOLD")
             timestamp = datetime.now(timezone.utc) if clock is None else clock()
             if isinstance(timestamp, datetime):
@@ -105,7 +110,7 @@ def integrate_source_knowledge(video_id, *, gold_config=GoldConfig(), agent=None
         view = load_gold_history(gold_config)
         prior = view.find_integration(source.reference)
         if prior is not None:
-            return _reused(view, prior)
+            return _reused(view, prior, source)
         prepared = prepare_gold_integration(video_id, agent=agent, validator=validator, gold_config=gold_config,
             integration_config=integration_config, context=context, **source_configs)
         return commit_prepared_integration(prepared, gold_config=gold_config, clock=clock, **source_configs)

@@ -1,6 +1,6 @@
 """Authoritative source admission and bounded observations of one pinned Gold session."""
 
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from hashlib import sha256
 import json
 
@@ -8,7 +8,7 @@ from .gold_inspection import open_gold_inspection
 from .gold_inspection_models import GoldInspectionRequestError
 from .gold_models import GoldSourceArtifactReference, GoldStatus
 from .source_knowledge import canonical_source_knowledge_path, load_source_knowledge
-from .source_audit_input import read_source_file
+from .source_audit_input import read_source_file, resolved_source_path
 from .source_audit_models import DEFAULT_SOURCE_AUDIT_CONFIG
 from .gold_integration_models import IntegrationOperationalError, require
 
@@ -67,9 +67,10 @@ class IntegrationSource:
 def load_integration_source(video_id, **source_configs):
     """Load/validate, never prepare/repair any upstream artifact."""
     config = source_configs.get("config", DEFAULT_SOURCE_AUDIT_CONFIG)
+    config = replace(config, root=resolved_source_path(config.root))
     path = canonical_source_knowledge_path(video_id, config)
     before = read_source_file(path, config.root)
-    artifact = load_source_knowledge(video_id, **source_configs)
+    artifact = load_source_knowledge(video_id, **{**source_configs, "config": config})
     require(read_source_file(path, config.root) == before, "SOURCE_CHANGED")
     reference = GoldSourceArtifactReference("youtube", video_id, path.relative_to(config.root).as_posix(),
         sha256(before).hexdigest(), artifact.schema_version, artifact.source_audit_contract_version)
