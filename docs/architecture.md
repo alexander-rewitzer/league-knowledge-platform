@@ -168,6 +168,20 @@ Search scans the loaded canonical state without a persistent derived index, embe
 
 After opening, methods perform no filesystem reads or writes. A separately published selection does not refresh an existing session; a new session observes the new reference. Missing/uninitialized storage fails rather than becoming empty Gold. The API adds no initialization, repair, stale-plan handling, Integration Agent/Validator/Writer, event history or answer-time Retrieval infrastructure.
 
+### Complete structural Knowledge Catalog
+
+The [catalog API](../README.md#knowledge-catalog) projects one existing validated `LoadedGoldSnapshot` into immutable structural discovery context. It reuses the Gold entity/document/Topic projection shapes, retains exact labels and document-qualified Topic membership, and includes historical IDs separately without inventing active placement. Unit bodies, provenance payloads and generated semantic descriptions are absent. Domain remains a document attribute; there is no new canonical field or concept registry.
+
+```mermaid
+flowchart LR
+    X["Validated pinned Gold X"] --> B["Complete structural projection"]
+    B --> C["Immutable Catalog for X"]
+    C --> R["Reuse object and encoded bytes for X"]
+    R -.-> A["Future initial agent context and capacity checks"]
+```
+
+Construction validates the held complete snapshot without filesystem I/O; the convenience generator explicitly invokes the existing canonical loader, including coordinated-history validation. Repeated queries may retain the matching snapshot and catalog, then check the reference and obtain cached encoding without loading or rebuilding either. Catalog generation and retrieval indexing are independent. The catalog never refreshes CURRENT or determines whether its reference is still current; consumers must bind it to the same canonical evidence and derived projection. Missing/corrupt storage, invalid input and mismatched reuse fail explicitly. Complete generation has no model-context cutoff or silent omission. No persistent catalog store, embedding, agent loop or prompt preflight is introduced.
+
 ### Semantic Gold preparation and durable commit boundary
 
 The [preparation service](../README.md#gold-integration-preparation) validates one canonical source artifact, pins the read-only inspection snapshot X, obtains a complete seven-operation plan, and runs an independent eight-gate Validator. At most three completed semantic rounds are allowed; operational failure aborts without consuming a failed round. Application code attaches trusted source/base identities and new stable IDs; the Agent cannot publish or supply file paths. Full source-item accounting and relevant before-state are checked before semantic acceptance.
