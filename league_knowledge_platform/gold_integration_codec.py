@@ -82,6 +82,7 @@ def proposal_to_plan(document, request, metadata, observed_ids, observed_topics,
     for operation in array(document["operations"]):
         keys(operation, "kind source_item_ids rationale payload")
         payload = operation["payload"]
+        require(type(payload) is dict, "FIELDS")
         if operation["kind"] == "CREATE":
             declare(payload["new_unit"]["unit"]["knowledge_id"], "unit")
         elif operation["kind"] == "FLAG_CONFLICT":

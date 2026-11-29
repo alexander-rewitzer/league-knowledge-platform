@@ -153,6 +153,52 @@ class IntegrationProvenanceTests(unittest.TestCase):
                     self.assertEqual((len(http.calls), len(validator.calls)), (1, 0))
                     self.assertEqual(load_gold_history(self.gold), before)
 
+    def test_array_payloads_including_duplicate_pairs_fail_for_every_operation(self):
+        for index in range(7):
+            for duplicate in (False, True):
+                with self.subTest(index=index, duplicate=duplicate):
+                    draft = operation_draft(index)
+                    entry = draft['proposal']['operations'][0]
+                    pairs = list(entry['payload'].items())
+                    entry['payload'] = pairs + pairs[:1] if duplicate else pairs
+                    http = SelectionHTTPAdapter([(200, envelope(draft))])
+                    with DeepSeekIntegrationAgent(api_key='offline-fixture', http_adapter=http) as agent:
+                        with self.assertRaises(IntegrationOperationalError) as caught:
+                            agent.propose(self.request)
+                    self.assertEqual(caught.exception.code, 'INVALID_OUTPUT')
+                    self.assertEqual(len(http.calls), 1)
+
+    def test_array_payload_cannot_authorize_an_undisclosed_target(self):
+        inspection = IntegrationInspection(self.gold, IntegrationConfig())
+        self.assertEqual(inspection.observations, ())
+        for duplicate in (False, True):
+            with self.subTest(duplicate=duplicate):
+                draft = operation_draft(0)
+                entry = draft['proposal']['operations'][0]
+                pairs = list(entry['payload'].items())
+                entry['payload'] = pairs + pairs[:1] if duplicate else pairs
+                with self.assertRaises(IntegrationOperationalError):
+                    self.propose(draft, replace(self.request, inspection=inspection))
+
+    def test_array_payload_aborts_before_validator_or_durable_success(self):
+        baseline = load_gold_history(self.gold)
+        with patch('league_knowledge_platform.gold_integration.load_integration_source', return_value=self.request.source), \
+                patch('league_knowledge_platform.gold_commit.load_integration_source', return_value=self.request.source):
+            for call in (prepare_gold_integration, integrate_source_knowledge):
+                with self.subTest(call=call.__name__):
+                    draft = operation_draft(0)
+                    entry = draft['proposal']['operations'][0]
+                    entry['payload'] = list(entry['payload'].items())
+                    http = SelectionHTTPAdapter([(200, envelope(draft))])
+                    validator = FakeValidator()
+                    with DeepSeekIntegrationAgent(api_key='offline-fixture', http_adapter=http) as agent:
+                        with self.assertRaises(GoldContractError) as caught:
+                            call('B', agent=agent, validator=validator, gold_config=self.gold)
+                    error = caught.exception
+                    self.assertEqual((error.code, error.phase, error.rounds), ('INVALID_OUTPUT', 'AGENT', ()))
+                    self.assertEqual((len(http.calls), len(validator.calls)), (1, 0))
+                    self.assertEqual(load_gold_history(self.gold), baseline)
+
     def test_no_change_support_requires_explicit_target_item_association(self):
         draft = operation_draft(0)
         draft['proposal']['operations'][0]['payload']['provenance_additions'] = [

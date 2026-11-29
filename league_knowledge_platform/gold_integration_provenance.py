@@ -36,6 +36,7 @@ def support_catalog(observed_provenance):
 
 def construct_provenance(kind, payload, source, contributors, base_units, supports):
     """Project associations once; the existing canonical governance still validates them."""
+    require(type(payload) is dict, "FIELDS")
     canonical_fields = {field.name for field in fields(GoldKnowledgeUnit)} - {"provenance"}
     unit_fields = canonical_fields | {"additional_source_item_ids", "existing_support_refs"}
 
