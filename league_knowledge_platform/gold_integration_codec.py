@@ -7,7 +7,7 @@ from .gold_governance import decode_gold_operation, gold_operation_document
 from .gold_governance_models import GOVERNANCE_CONTRACT_VERSION, OPERATION_SCHEMA_VERSION
 from .gold_document_models import GoldDocumentLayout, GoldTopic, GoldUnitPlacement, GoldEntity
 from .gold_models import GoldDocumentVersion
-from .gold_integration_input import json_value
+from .gold_integration_provenance import association_ids, construct_provenance
 from .gold_integration_models import (IntegrationPlan, IntegrationIssue, IntegrationGateEvaluation,
     IntegrationEvaluation, IntegrationGate, IntegrationVerdict, require)
 
@@ -29,11 +29,11 @@ def plan_document(plan):
             "proposed_layout": [asdict(d) for d in plan.proposed_layout]}
 
 
-def proposal_to_plan(document, request, metadata, observed_ids, observed_topics, observed_provenance):
+def proposal_to_plan(document, request, metadata, observed_ids, observed_topics, supports):
     """Source/base bindings and new identities come exclusively from application state.
 
     Only identity positions are resolved; literal content/rationale is never rewritten.
-    The operation payload still uses the exact existing governance JSON contract.
+    Association drafts become the exact existing canonical governance payload.
     """
     keys(document, "operations layouts")
     inspection, source = request.inspection, request.source
@@ -64,10 +64,6 @@ def proposal_to_plan(document, request, metadata, observed_ids, observed_topics,
             return [resolve(v) for v in value]
         if type(value) is not dict:
             return value
-        if "source_knowledge_artifact" in value:
-            supplied = (value["source_knowledge_artifact"] == source_reference
-                        and value.get("source_item_id") in source_item_ids)
-            require(supplied or json_value(value) in observed_provenance, "UNOBSERVED_PROVENANCE")
         result = {}
         for name, member in value.items():
             if name in ("knowledge_id", "target_knowledge_id", "source_knowledge_id", "merged_into") and member is not None:
@@ -104,11 +100,13 @@ def proposal_to_plan(document, request, metadata, observed_ids, observed_topics,
                 declared_topics.add((doc_id, identity(topic["topic_id"], "topic")))
 
     operations = []
+    base_units = {unit.knowledge_id: unit for doc in inspection.snapshot.documents
+                  for unit in doc.units + doc.historical_units}
     for index, draft in enumerate(document["operations"], 1):
-        contributors = array(draft["source_item_ids"])
-        require(len(contributors) == len(set(contributors)) and set(contributors) <= source_item_ids, "SOURCE_ITEMS")
+        contributors = association_ids(draft["source_item_ids"], source_item_ids, nonempty=True)
         value = {k: v for k, v in draft.items() if k != "source_item_ids"}
         value = resolve(value)
+        value["payload"] = construct_provenance(value["kind"], value["payload"], source, contributors, base_units, supports)
         value.update(operation_id=f"op-{index}", operation_schema_version=OPERATION_SCHEMA_VERSION,
             governance_contract_version=GOVERNANCE_CONTRACT_VERSION,
             source_refs=[{"source_knowledge_artifact": source_reference, "source_item_id": i} for i in contributors])

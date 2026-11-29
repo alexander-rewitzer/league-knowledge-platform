@@ -1,6 +1,7 @@
 """Synthetic HTTP exchanges for independent preparation and validation adapters."""
 
 from dataclasses import asdict, replace
+from hashlib import sha256
 import json
 from pathlib import Path
 import tempfile
@@ -35,8 +36,7 @@ def create_draft(incoming, groups):
             'kind': 'CREATE', 'source_item_ids': item_ids,
             'rationale': 'New topic knowledge.', 'payload': {'new_unit': {
                 'unit': {'knowledge_id': alias, 'content': f'Literal {alias} in source content.',
-                         'provenance': [{'source_knowledge_artifact': asdict(incoming.reference),
-                                         'source_item_id': item_id} for item_id in item_ids],
+                         'additional_source_item_ids': [], 'existing_support_refs': [],
                          'status': 'ACTIVE', 'relations': [], 'merged_into': None},
                 'placement': {'document_id': 'new-document-1', 'topic_id': 'new-topic-1', 'position': position},
             }},
@@ -282,7 +282,9 @@ class DeepSeekIntegrationTests(unittest.TestCase):
         support = original.provenance[0]
         draft = create_draft(self.request.source, [['source-item-000001']])
         new_unit = draft['proposal']['operations'][0]['payload']['new_unit']['unit']
-        new_unit['provenance'].append(asdict(support))
+        new_unit['existing_support_refs'].append('support-' + sha256(
+            json.dumps(asdict(support), ensure_ascii=False, sort_keys=True, allow_nan=False,
+                       separators=(',', ':')).encode()).hexdigest())
         agent, _ = self.adapter(DeepSeekIntegrationAgent, [(200, envelope(draft))])
         with self.assertRaises(IntegrationOperationalError):
             agent.propose(self.request)
@@ -297,6 +299,7 @@ class DeepSeekIntegrationTests(unittest.TestCase):
         entry = draft['proposal']['operations'][0]
         existing_id = BASE.documents[0].units[0].knowledge_id
         entry['kind'] = 'FLAG_CONFLICT'
+        entry['payload']['new_unit']['source_item_ids'] = ['source-item-000001']
         entry['payload'] = {'new_claims': [entry['payload']['new_unit']],
                             'claim_knowledge_ids': [existing_id, 'new-unit-1'],
                             'contradictions': [{'source_knowledge_id': 'new-unit-1', 'relation': {

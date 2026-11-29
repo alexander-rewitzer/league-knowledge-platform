@@ -12,6 +12,8 @@ from .gold_governance_models import (GoldCreatePayload, GoldEnrichPayload, GoldR
     GoldLinkPayload, GoldNoChangePayload, GoldFlagConflictPayload, GoldProvenanceAddition, GoldRelationIntent)
 from .gold_models import GoldContractState, GoldKnowledgeUnit, GoldStatus
 from .gold_integration_models import IntegrationPlan, require
+from .gold_governance_models import GoldGovernanceError
+from .gold_integration_provenance import provenance_diagnostics
 
 
 def logical_gold_hash(snapshot):
@@ -41,9 +43,15 @@ def validate_integration_plan(plan, *, base, source_reference, source_item_ids, 
     covered = set()
     writers = set()
     new_ids = {u.knowledge_id for u in new}
-    for operation in plan.operations:
-        validate_gold_operation(operation, base_snapshot=base, incoming_artifact=source_reference,
-            incoming_item_ids=source_item_ids, declared_new_units=new, proposed_layout=plan.proposed_layout)
+    for index, operation in enumerate(plan.operations, 1):
+        try:
+            validate_gold_operation(operation, base_snapshot=base, incoming_artifact=source_reference,
+                incoming_item_ids=source_item_ids, declared_new_units=new, proposed_layout=plan.proposed_layout)
+        except GoldGovernanceError as error:
+            if error.code == "PROVENANCE_PRESERVATION":
+                units = {unit.knowledge_id: unit for unit in base_state.units}
+                error.diagnostics = provenance_diagnostics(operation, index, units)
+            raise
         covered.update(p.source_item_id for p in operation.source_refs)
         p = operation.payload
         changed = ({p.target_knowledge_id} if type(p) in (GoldEnrichPayload, GoldRewritePayload)
