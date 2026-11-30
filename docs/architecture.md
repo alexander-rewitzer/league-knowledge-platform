@@ -1,6 +1,6 @@
 # Architecture
 
-The Knowledge Platform is the acquisition and preparation side of an experiment on whether upstream agentic knowledge organization can reduce later multi-hop retrieval complexity and latency while preserving answer quality. League of Legends is the experimental domain. A second question tests whether preparation needs this specialized architecture or can achieve comparable results through a generic agentic harness. Both questions are open; the planned experiment supplements the accepted architecture below.
+The Knowledge Platform implements incremental source preparation and canonical Gold integration, with query-time Retrieval V1 developing in parallel with pending live Core acceptance. League of Legends is the experimental domain. Research prioritizes the complete-system comparison against a strong out-of-the-box product (RQ1), then agentic preparation versus same-corpus fixed-size chunking (RQ2). Generic preparation is conditional deferred RQ3. These are unproven hypotheses; the experiment view below does not change the accepted implementation contracts.
 
 ## V1 acquisition and compilation flow
 
@@ -10,7 +10,7 @@ The architecture has three separate views. Source Acquisition integrates selecte
 | --- | --- |
 | [Source Acquisition](#source-acquisition) | Implemented target loading, discovery, integrated-ID lookup, filtering/refill, metadata ranking, transient transcripts, absolute quality assessment, deterministic gating, conditional comparison, and run-integrated Bronze persistence/registration |
 | [Agentic Knowledge Curation](#knowledge-layers-and-curator) | Implemented Silver cleaning/segmentation, extraction, validated checkpoints, source audit, Gold storage/governance and read-only inspection; implemented semantic Gold preparation, candidate construction and durable commit/history |
-| [Experimental Evaluation](#planned-comparative-evaluation) | Planned controlled preparation comparison plus a separate practical live Web Search benchmark |
+| [Experimental Evaluation](#planned-comparative-evaluation) | Planned RQ1 practical out-of-the-box comparison and RQ2 same-corpus fixed-size comparison; RQ3 deferred |
 
 Manually initiated sequential run orchestration is implemented through Bronze persistence and source registration, with its own SQLite progress database and immutable target snapshots. The integrated-source catalog remains separate. Run progress coordinates the existing Bronze API but remains separate from artifact storage. Curation through durable Gold is available through explicit operations beyond the acquisition run. Broader operational SQL responsibilities remain planned.
 
@@ -266,51 +266,41 @@ The V1 design runs locally with filesystem Bronze/Silver/Gold artifacts and loca
 
 ## Planned comparative evaluation
 
-The research separates the value of upstream preparation from the value of a specialized preparation architecture. Neither is established. The following view supplements Source Acquisition and Knowledge Preparation; it does not change their approved contracts or claim a completed experiment.
+The primary experiments ask whether the complete system improves **answer quality and/or end-to-end query-time latency**. No advantage or completed benchmark has been demonstrated.
 
-| Planned system | Preparation and role |
-| --- | --- |
-| Purpose-Built Agentic Knowledge Preparation | This repository's complete custom system: unstructured sources → acquisition → Bronze → cleaned Silver → semantic segmentation → extraction → semantic validation → source audit → cross-source Gold integration → canonical Gold → downstream retrieval/answering. The complete system is not yet implemented. |
-| Fixed-Size RAG | Conventional fixed-size chunking and standard retrieval over the same controlled source corpus; a simple preparation baseline. |
-| Generic Agentic Preparation | A capable general-purpose agent receives the same controlled corpus and a broad knowledge-base-building objective. It may inspect sources, organize/update documents, consolidate information and improve its knowledge base iteratively. It does not receive this project's specialized contracts or preparation architecture. Hermes is a candidate harness, not a mandatory dependency. |
-| Live Web Search Agent | A capable agent answers the same evaluation questions using live web search, without a dedicated prepared knowledge base. |
-
-| Comparison group | Planned systems | Purpose |
+| Priority | Comparison | Interpretation |
 | --- | --- | --- |
-| Controlled knowledge-preparation comparison | Fixed-Size RAG; Generic Agentic Preparation; Purpose-Built Agentic Knowledge Preparation | Isolate preparation strategy using the same curated source corpus and the same previously unseen multi-hop questions. |
-| Practical system-level benchmark | Purpose-Built Prepared Knowledge System; Live Web Search Agent | Test the practical value of maintaining prepared knowledge versus searching the open web at query time. This is not a controlled preparation ablation. |
+| RQ1 — Build vs. Out-of-the-Box | Purpose-built Knowledge Preparation + Retrieval versus a strong major AI-lab product with relevant native capabilities. Gemini with Google Search/YouTube capabilities is a candidate, not a selected technology. | Practical end-to-end systems benchmark; different information universes, freshness, models and tools prevent treating it as a controlled preparation ablation. |
+| RQ2 — Agentic Preparation vs. Fixed-Size Chunking | Same frozen source corpus/questions, comparable query-agent logic and preferably the same foundation model. | Compare the complete prepared-system treatment with conventional transcript chunking and indexing/retrieval. The prepared Knowledge Catalog remains part of the treatment; baseline Catalog parity or a Catalog-removal ablation is not required. |
+| RQ3 — Custom vs. Generic Preparation Harness | Conditional follow-up only if RQ1/RQ2 show a meaningful advantage. Hermes is a candidate, not a dependency. | Deferred: no generic-harness planning or implementation in the current phase. |
 
-Where possible, the later controlled comparison should hold the answering model, questions, source corpus and applicable downstream retrieval infrastructure constant. The generic preparation agent must not inherit the custom KnowledgeItem contract, section-validation gates, exact source-audit lineage accounting, IntegrationPlan or specialized Gold integration rules: doing so would reproduce the architecture under test.
+Primary dimensions are **correctness, completeness, groundedness/evidence support, end-to-end query latency including p50/p95, and quality–latency trade-offs**. Query-time Catalog/context preparation is included where incurred. Retrieval calls, LLM calls and evidence coverage are explanatory. Cost and offline preparation efficiency are not primary research objectives; existing cost observability and raw knowledge-change requirements remain intact.
 
-Live Web Search changes the available information universe, source selection, retrieval mechanism, freshness and potentially source quality. It is a practical system-level benchmark and must be analyzed separately from the controlled same-corpus comparisons.
+An optional **Knowledge Accumulation** analysis within RQ2 may compare matched cumulative corpus checkpoints from a fixed documented source order. Both systems receive exactly the same cumulative sources and comparable evaluations, including a stable question subset whose required source evidence exists at every compared checkpoint. This helps separate additional coverage from integration effects; source ordering and evaluation leakage must be controlled. Unit/chunk counts and evidence coverage are explanatory, not quality guarantees.
+
+More sources may improve, degrade or leave quality unchanged, and consolidation can obscure distinctions. Incremental integration does not guarantee recovery of previously lost information. Identical successfully integrated artifacts replay idempotently rather than being automatically semantically reprocessed. This optional analysis is not a new primary RQ or mandatory V1 milestone.
+
+Core live-E2E closure continues alongside the separately authorized **parallel Retrieval V1 development** over stable Gold contracts. Complete deterministic Catalog generation and immutable reuse are implemented; indexing, automatic initial-context injection/preflight and stateless agentic answering remain planned. The experiment sequence is later question/evidence/configuration freeze → RQ1 → RQ2 → analysis → conditional RQ3. No baseline implementation or experiment starts with this documentation.
+
+The later experiment freeze determines the corpus/questions, evidence/scoring protocol, repetitions and percentile calculation, chunk size/overlap, models, embedding/index/reranker choices and resource limits. No technology, numeric budget or result is selected here. Core acceptance sources are not automatically the research corpus and are not changed by this roadmap.
 
 ```mermaid
 flowchart TD
-    C["Same curated corpus"] --> F["Planned Fixed-Size RAG"]
-    C --> G["Planned Generic Agentic Preparation"]
-    C --> P["Purpose-Built Preparation: incomplete"]
-    F --> E["Controlled preparation comparison"]
-    G --> E
+    C["Same frozen sources for RQ2"] --> F["Planned Fixed-Size RAG baseline"]
+    C --> P["Purpose-built system: Catalog implemented; answering planned"]
+    Q["Same evaluation questions"] --> E["RQ2: planned preparation-system comparison"]
+    F --> E
     P --> E
-    Q["Same unseen multi-hop questions"] --> E
-    Q --> B["Separate practical system benchmark"]
+    Q --> B["RQ1: planned practical systems benchmark"]
     P --> B
-    W["Live Web Search Agent: planned"] --> B
-    O["Open web: changing information universe"] --> W
+    L["Strong out-of-the-box major-lab system: candidate not selected"] --> B
+    W["Native search/source capabilities: verify at later freeze"] --> L
+    B --> A["Quality and p50/p95 query-latency analysis"]
+    E --> A
+    A -. "Meaningful advantage + later prioritization" .-> G["RQ3 generic harness: deferred"]
 ```
 
-| Workstream | Priority and scope |
-| --- | --- |
-| A — Core Knowledge System | Technical implementation through durable canonical Gold and append-only integration history. Final end-to-end acceptance is pending. |
-| B — Retrieval / Answering | Later: build the serving/query-time path over canonical Gold. Retrieval remains derived/rebuildable and is not implemented. |
-| C — Baselines | Later: Fixed-Size RAG, Generic Agentic Preparation and Live Web Search Agent, with the purpose-built system as the system under test. No baseline system is implemented. |
-| D — Experimental Evaluation | Later: evaluation dataset → ground truth / required evidence → experiment configuration freeze → runs → metrics → analysis. No comparative results exist. |
-
-Answer quality/groundedness, evidence retrieval, query-time latency/tool/reasoning effort and preparation effort are candidate measurement areas, not a frozen protocol or reported results. Existing raw knowledge-gain requirements are preserved.
-
-The later Baseline / Evaluation design freeze will decide chunk size and overlap; embedding model and vector store; reranking; Web Search provider/tool; generic-agent harness and prompts; tool/token budgets and search-call limits; evaluation questions and ground-truth/required-evidence construction; metric definitions and weighting; statistical tests and repetitions; and latency/cost measurement protocol. None is fixed by this framing update.
-
-See the [research questions](../README.md#research-questions) and [evaluation overview](../README.md#experimental-evaluation).
+The diagram separates practical system-level evidence from the matched-corpus preparation-system comparison. It does not imply current baseline implementation, identical information access in RQ1, or a current generic-harness workstream. See the [README research questions](../README.md#research-questions) and [evaluation overview](../README.md#experimental-evaluation).
 
 ## System context and decisions
 
