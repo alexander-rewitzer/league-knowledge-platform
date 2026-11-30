@@ -13,6 +13,7 @@ from .gold_inspection_models import GoldInspectionNotFoundError, GoldInspectionR
 from .gold_integration_codec import (array, keys, plan_document, proposal_to_plan,
                                      evaluation_document, decode_integration_evaluation)
 from .gold_integration_input import json_value, projected_gold_references
+from .gold_integration_provenance import support_catalog
 from .gold_integration_models import (IntegrationAgentRequest, IntegrationValidatorRequest,
                                       IntegrationOperationalError, require)
 from .gold_integration_prompts import (
@@ -55,8 +56,10 @@ def _contracts():
                for name in ("entity_namespace", "entity_key", "domain_key")}
     filters["document_id"] = "null or observed document_id"
     return {**{n: {f.name: str(f.type) for f in fields(getattr(governance, n))} for n in names},
-            "GoldKnowledgeUnit": "knowledge_id,content,provenance[],status ACTIVE|MERGED,relations[],merged_into null|ID",
-            "GoldProvenance": "source_knowledge_artifact {source_type,source_id,relative_path,sha256,schema_version,audit_contract_version},source_item_id",
+            "GoldKnowledgeUnit": "knowledge_id,content,additional_source_item_ids[],existing_support_refs[],status ACTIVE|MERGED,relations[],merged_into null|ID",
+            "GoldProvenanceAddition": {"knowledge_id": "observed target ID", "source_item_id": "operation contributor ID"},
+            "new_claims_element": "unit,placement,source_item_ids (nonempty subset of operation contributors)",
+            "existing_support_refs": "exact keys from available_supports; select only semantically applicable support",
             "GoldRelation": "kind related_to|contradicts,target_knowledge_id",
             "observed_id_formats": {name: prefix + "-[0-9a-f]{32}" for name, prefix in _QUERY_ID_PREFIXES.items()},
             "queries": {
@@ -168,10 +171,17 @@ class DeepSeekIntegrationAgent(_IntegrationJSONAdapter):
         contracts = _contracts()
         for _ in range(request.config.max_agent_exchanges):
             observations = [json.loads(s) for s in request.inspection.observations]
+            observed_ids, observed_topics, observed_provenance = projected_gold_references(
+                *(observation["result"] for observation in observations))
+            supports = support_catalog(observed_provenance)
+            available_supports = {key: asdict(value) for key, value in supports.items()}
+            if len(json_value({"inspected_gold": observations, "available_supports": available_supports}).encode("utf-8")) > request.config.max_inspection_bytes:
+                raise IntegrationOperationalError("INSPECTION_LIMIT", phase="INSPECTION")
             payload = {"source": request.source.semantic_document(), "base_reference": asdict(request.inspection.reference),
                        "governance": _rules(), "contracts": contracts,
                        "gold_has_documents": bool(request.inspection.snapshot.documents),
                        "application_declarations": request.inspection.declarations,
+                       "available_supports": available_supports,
                        "inspected_gold": observations}
             if request.previous_plan is not None:
                 payload["refinement"] = {"previous_complete_plan": plan_document(request.previous_plan),
@@ -179,11 +189,9 @@ class DeepSeekIntegrationAgent(_IntegrationJSONAdapter):
             document, metadata = self._complete(payload, INTEGRATION_AGENT_SYSTEM_PROMPT,
                 INTEGRATION_AGENT_PROMPT_VERSION, request.config.agent_output_limit)
             try:
-                observed_ids, observed_topics, observed_provenance = projected_gold_references(
-                    *(observation["result"] for observation in observations))
                 if type(document) is dict and set(document) == {"proposal"}:
                     return proposal_to_plan(document["proposal"], request, metadata,
-                                            observed_ids, observed_topics, observed_provenance)
+                                            observed_ids, observed_topics, supports)
                 keys(document, "queries")
                 queries = array(document["queries"])
                 require(bool(queries), "INSPECTION_QUERY")

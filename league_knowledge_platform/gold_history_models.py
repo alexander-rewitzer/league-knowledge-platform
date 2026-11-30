@@ -11,6 +11,7 @@ from .gold_models import GoldSourceArtifactReference, _identity, _text
 from .gold_store import GoldSnapshotReference
 from .gold_document_models import GoldStorageError
 from .selection_models import SemanticCallMetadata
+from .gold_integration_models import validated_diagnostics
 
 HISTORY_SCHEMA_VERSION = 1
 EVENT_SCHEMA_VERSION = 1
@@ -19,6 +20,11 @@ DURABLE_INTEGRATION_CONTRACT_VERSION = 1
 
 class GoldHistoryError(GoldStorageError):
     """Sanitized persistent-state or request error; never echoes stored content."""
+
+    def __init__(self, code, *, phase="HISTORY", rounds=(), diagnostics=()):
+        self.phase, self.rounds = phase, tuple(rounds)
+        self.diagnostics = validated_diagnostics(diagnostics)
+        super().__init__(code)
 
 
 class GoldHistoryCompatibilityError(GoldHistoryError):

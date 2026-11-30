@@ -27,7 +27,8 @@ def history_errors():
     except GoldHistoryError:
         raise
     except GoldContractError as error:
-        raise GoldHistoryError(error.code) from None
+        raise GoldHistoryError(error.code, phase=getattr(error, "phase", "HISTORY"),
+            rounds=getattr(error, "rounds", ()), diagnostics=getattr(error, "diagnostics", ())) from None
     except OSError:
         raise GoldHistoryError("HISTORY_FILESYSTEM") from None
     except (ValueError, TypeError, KeyError, AttributeError, IndexError, RecursionError):

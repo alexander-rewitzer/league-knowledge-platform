@@ -2,11 +2,12 @@
 
 from dataclasses import dataclass, field, replace
 from enum import Enum
+import re
 from typing import Protocol, TYPE_CHECKING
 
 from . import defaults
 from .gold_document_models import GoldDocumentLayout, GoldSnapshot
-from .gold_governance_models import GoldIntegrationOperation
+from .gold_governance_models import GoldIntegrationOperation, GoldOperationKind
 from .gold_models import GoldContractError, GoldSourceArtifactReference, _text
 from .gold_store import GoldSnapshotReference
 from .selection_models import SemanticCallMetadata
@@ -19,11 +20,52 @@ INTEGRATION_SCHEMA_VERSION = 1
 INTEGRATION_CONTRACT_VERSION = 1
 
 
+@dataclass(frozen=True, slots=True)
+class ProvenanceDiagnostic:
+    operation_index: int
+    operation_id_hash: str
+    operation_kind: str
+    knowledge_id_hash: str
+    location: str
+    required_count: int
+    provided_count: int
+    missing_count: int
+    missing_reference_hashes: tuple[str, ...]
+    omitted_count: int
+
+    def __post_init__(self):
+        counts = (self.operation_index, self.required_count, self.provided_count, self.missing_count, self.omitted_count)
+        valid = all(type(value) is int and value >= 0 for value in counts)
+        valid = valid and self.operation_index > 0 and self.required_count >= self.missing_count > 0
+        valid = valid and type(self.operation_kind) is str and self.operation_kind in {kind.value for kind in GoldOperationKind}
+        hashes = self.missing_reference_hashes
+        valid = valid and type(hashes) is tuple and 0 < len(hashes) <= 20
+        valid = valid and self.omitted_count == self.missing_count - len(hashes)
+        valid = valid and type(self.location) is str and self.location == "resulting_unit.provenance"
+        valid = valid and all(type(value) is str and re.fullmatch(r"[0-9a-f]{64}", value)
+                              for value in (self.operation_id_hash, self.knowledge_id_hash, *hashes))
+        valid = valid and hashes == tuple(sorted(set(hashes)))
+        if not valid:
+            raise GoldContractError("DIAGNOSTICS")
+
+
+def validated_diagnostics(values):
+    if type(values) is not tuple or len(values) > 1 or any(type(v) is not ProvenanceDiagnostic for v in values):
+        return ()
+    try:
+        for value in values:
+            replace(value)
+    except (ValueError, TypeError):
+        return ()
+    return values
+
+
 class IntegrationError(GoldContractError):
     """Content-free diagnostic carrying only completed semantic rounds."""
 
-    def __init__(self, code, *, phase="PREPARATION", rounds=()):
+    def __init__(self, code, *, phase="PREPARATION", rounds=(), diagnostics=()):
         self.phase, self.rounds = phase, tuple(rounds)
+        self.diagnostics = validated_diagnostics(diagnostics)
         super().__init__(code)
 
 

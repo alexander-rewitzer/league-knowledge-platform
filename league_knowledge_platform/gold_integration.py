@@ -129,11 +129,13 @@ def prepare_gold_integration(video_id, *, agent=None, validator=None, gold_confi
     except IntegrationValidationFailed:
         raise
     except IntegrationError as error:
-        raise IntegrationOperationalError(error.code, phase=phase, rounds=rounds) from None
+        raise IntegrationOperationalError(error.code, phase=phase, rounds=rounds,
+            diagnostics=getattr(error, "diagnostics", ())) from None
     except SourceAuditError as error:
         raise IntegrationOperationalError(error.kind, phase=phase, rounds=rounds) from None
     except GoldContractError as error:
-        raise IntegrationOperationalError(error.code, phase=phase, rounds=rounds) from None
+        raise IntegrationOperationalError(error.code, phase=phase, rounds=rounds,
+            diagnostics=getattr(error, "diagnostics", ())) from None
     except OSError:
         raise IntegrationOperationalError("FILESYSTEM", phase=phase, rounds=rounds) from None
     except Exception:
