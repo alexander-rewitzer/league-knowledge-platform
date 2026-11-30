@@ -110,6 +110,7 @@ The repository implements Source Acquisition through durable Bronze and source r
 | Validated semantic Gold preparation with complete source-item accounting, eight-gate refinement and deterministic candidate-state construction | [Preparation](league_knowledge_platform/gold_integration.py), [API](#gold-integration-preparation) |
 | Durable integration identity, exact replay, eight Change Event types and coordinated Gold/history publication | [Commit](league_knowledge_platform/gold_commit.py), [history](league_knowledge_platform/gold_history.py), [API](#durable-gold-integration) |
 | Snapshot-bound read-only Gold unit/document/topic/provenance inspection and bounded lexical search | [Inspection](league_knowledge_platform/gold_inspection.py), [API](#read-only-gold-inspection) |
+| Complete deterministic in-memory Gold hierarchy catalog, reusable against its pinned snapshot | [Catalog](league_knowledge_platform/knowledge_catalog.py), [API](#knowledge-catalog) |
 | Unseen-source filtering, refill, immutable integrated-ID snapshot, and cross-page deduplication preserving first-seen order | [Collection](league_knowledge_platform/unseen.py) |
 | Deterministic popularity/recency ranking, explicit reference time, and configurable duration eligibility through central defaults | [Ranking](league_knowledge_platform/ranking.py), [defaults](league_knowledge_platform/defaults.py) |
 | Transient acquisition of timestamped English YouTube captions, manual-English preference, and provider failure handling | [Acquisition](league_knowledge_platform/transcripts.py), [provider adapter](league_knowledge_platform/youtube_caption_provider.py) |
@@ -693,6 +694,31 @@ Pages default to 20 units, allow at most 100, and support `offset`, `total_match
 ACTIVE and historical MERGED records are included unless explicitly filtered. Historical lookup returns the requested original record and its merge link, never a silent survivor substitution. Historical records identify their containing survivor document and have no current topic placement. Provenance and directional relations are unchanged; no upstream artifacts or transcripts are fetched. Structure inspection returns metadata/IDs in the bounded hierarchy, retaining stored entity display labels rather than normalizing them.
 
 A session never refreshes `CURRENT.json`. If another operation publishes Gold Y, the existing session and its pagination still describe Gold X; open a new session to inspect Y. Gold preparation binds its plan/result to this reference; the durable commit layer verifies that exact base immediately before publishing. No stale-plan handling, semantic Agent/Validator/Writer, Change Events, persistent index or answer-time Retrieval system is implemented by this API.
+
+## Knowledge Catalog
+
+The [catalog API](league_knowledge_platform/knowledge_catalog.py) produces complete structural discovery context from one validated canonical Gold snapshot. It includes exact entity labels, document IDs/versions/titles and domain attributes, Topic titles/positions and ordered ACTIVE knowledge IDs. Historical knowledge IDs remain separate at document level. Topic identity is the enclosing `(document_id, topic_id)` pair; duplicate titles or Topic IDs across documents remain distinct. Differing entity display labels retain their document context. Independent general-concept documents are included alongside Champion documents without inferring relationships.
+
+```python
+from league_knowledge_platform import (
+    build_knowledge_catalog, encode_knowledge_catalog,
+    load_gold_snapshot, require_catalog_snapshot,
+)
+
+loaded = load_gold_snapshot()  # Validates/pins canonical Gold and applicable history.
+catalog = build_knowledge_catalog(loaded)  # Build once from the held snapshot.
+
+# Repeat for queries using this same pinned snapshot; no reload or reconstruction.
+require_catalog_snapshot(catalog, loaded.reference)
+catalog_bytes = encode_knowledge_catalog(catalog)  # Same immutable bytes on reuse.
+print(catalog.sha256, catalog.byte_length)
+```
+
+`generate_knowledge_catalog(gold_config)` is the convenience operation that explicitly loads Gold before building. A caller already holding a valid snapshot/catalog uses the pure build/reuse path above. The catalog does not retain unit bodies or the loaded snapshot. The caller retains canonical evidence separately; titles and membership are discovery context, not factual answer evidence. The builder trusts a `LoadedGoldSnapshot` from the canonical loader; structural validation cannot authenticate a caller-invented snapshot/reference pairing.
+
+Catalog schema/contract versions are both 1. Compact deterministic UTF-8 JSON contains `catalog_schema_version`, `catalog_contract_version`, `snapshot_reference`, `complete` and `entities`. Entity groups sort by namespace/key/exact label, documents by ID, Topics by canonical position, ACTIVE IDs by placement and historical IDs by ID. No strings are normalized. Encoding, digest and byte length are computed once and reused. Frozen models and tuples preserve immutability; deliberate Python bypasses of frozen protections are outside this API's trust boundary.
+
+A valid empty snapshot returns a complete empty catalog. Missing/corrupt/incompatible canonical storage fails without initialization or repair. A mismatched reuse reference raises `KnowledgeCatalogError` with `SNAPSHOT_MISMATCH`; a previously pinned catalog is never relabelled current. Generation and encoding never truncate, rank, filter, summarize or omit entries, and resource failure is explicit. The catalog has no persistent cache, provider/model call, embedding or index dependency. Initial agent-context injection and full-prompt capacity checks remain future answering responsibilities; retrieval indexing and agentic answering remain planned.
 
 ## Gold integration preparation
 

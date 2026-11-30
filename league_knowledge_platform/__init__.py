@@ -1,5 +1,10 @@
 """Local League knowledge acquisition components."""
 
+from .knowledge_catalog import (
+    CATALOG_SCHEMA_VERSION, CATALOG_CONTRACT_VERSION, KnowledgeCatalog, KnowledgeCatalogError,
+    build_knowledge_catalog, generate_knowledge_catalog, encode_knowledge_catalog, require_catalog_snapshot,
+)
+
 from .gold_integration_models import (
     IntegrationConfig, IntegrationPlan, IntegrationIssue, IntegrationGate,
     IntegrationVerdict, IntegrationGateEvaluation, IntegrationEvaluation,
@@ -192,6 +197,8 @@ from .gold_history import (
 from .gold_commit import commit_prepared_integration, integrate_source_knowledge
 
 __all__ = [
+    "CATALOG_SCHEMA_VERSION", "CATALOG_CONTRACT_VERSION", "KnowledgeCatalog", "KnowledgeCatalogError",
+    "build_knowledge_catalog", "generate_knowledge_catalog", "encode_knowledge_catalog", "require_catalog_snapshot",
     "HISTORY_SCHEMA_VERSION", "EVENT_SCHEMA_VERSION", "DURABLE_INTEGRATION_CONTRACT_VERSION",
     "GoldHistoryError", "GoldHistoryCompatibilityError", "GoldCommitError", "GoldHistoryReference",
     "GoldEventType", "GoldChangeEvent", "GoldOperationAudit", "GoldRoundAudit", "GoldIntegrationRecord",
