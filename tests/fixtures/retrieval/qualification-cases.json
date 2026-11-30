@@ -1,0 +1,22 @@
+{
+  "schema_version": 1,
+  "labels_reviewed": false,
+  "reviewed_by": "",
+  "label_author": "Agent-authored synthetic draft; human review and frozen snapshot binding required before model comparison",
+  "evidence_kind": "synthetic",
+  "snapshot_reference": null,
+  "cases": [
+    {"id":"champion-1","query":"When should Ahri save Charm against an enemy engage?","grades":{"gku-00000000000000000000000000000001":2},"support_sets":[["gku-00000000000000000000000000000001"]]},
+    {"id":"champion-2","query":"What should happen to the wave before using Charm?","grades":{"gku-00000000000000000000000000000002":2},"support_sets":[["gku-00000000000000000000000000000002"]]},
+    {"id":"champion-3","query":"What should Zed track before trading?","grades":{"gku-00000000000000000000000000000005":2},"support_sets":[["gku-00000000000000000000000000000005"]]},
+    {"id":"champion-4","query":"How does wave positioning affect the synthetic A versus B matchup?","grades":{"gku-00000000000000000000000000000008":2,"gku-00000000000000000000000000000009":1},"support_sets":[["gku-00000000000000000000000000000008","gku-00000000000000000000000000000009"]]},
+    {"id":"general-1","query":"What controls a safe reset window?","grades":{"gku-00000000000000000000000000000004":2},"support_sets":[["gku-00000000000000000000000000000004"]]},
+    {"id":"general-2","query":"How does holding the wave near the allied side change exposure?","grades":{"gku-00000000000000000000000000000009":2},"support_sets":[["gku-00000000000000000000000000000009"]]},
+    {"id":"general-3","query":"What does the late support statement say about the retreat corridor?","grades":{"gku-0000000000000000000000000000000a":2},"support_sets":[["gku-0000000000000000000000000000000a"]]},
+    {"id":"cross-1","query":"In the synthetic A versus B matchup, why does wave positioning alter engage risk?","grades":{"gku-00000000000000000000000000000008":2,"gku-00000000000000000000000000000009":2},"support_sets":[["gku-00000000000000000000000000000008","gku-00000000000000000000000000000009"]]},
+    {"id":"cross-2","query":"How can general reset timing affect Ahri's decision to use Charm?","grades":{"gku-00000000000000000000000000000002":2,"gku-00000000000000000000000000000004":2},"support_sets":[["gku-00000000000000000000000000000002","gku-00000000000000000000000000000004"]]},
+    {"id":"cross-3","query":"Combine the synthetic matchup positioning rule with the late retreat-corridor guidance.","grades":{"gku-00000000000000000000000000000008":2,"gku-0000000000000000000000000000000a":2},"support_sets":[["gku-00000000000000000000000000000008","gku-0000000000000000000000000000000a"]]},
+    {"id":"paraphrase-1","query":"Why might a defensive lane position deny the opponent room to chase?","grades":{"gku-00000000000000000000000000000008":2,"gku-00000000000000000000000000000009":2},"support_sets":[["gku-00000000000000000000000000000008","gku-00000000000000000000000000000009"]]},
+    {"id":"paraphrase-2","query":"Before committing to an ability exchange, how do returning to base and minion position interact?","grades":{"gku-00000000000000000000000000000002":2,"gku-00000000000000000000000000000004":2},"support_sets":[["gku-00000000000000000000000000000002","gku-00000000000000000000000000000004"]]}
+  ]
+}
