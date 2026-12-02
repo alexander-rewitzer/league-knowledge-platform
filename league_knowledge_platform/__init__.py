@@ -1,5 +1,15 @@
 """Local League knowledge acquisition components."""
 
+from .retrieval_index_models import (
+    EmbeddingAsset, EmbeddingProfile, RetrievalIndexConfig, RetrievalIndexError,
+    decode_embedding_profile, profile_document, normalize_vector, cosine_score,
+)
+from .retrieval_embeddings import LocalSentenceTransformerEmbedding
+from .retrieval_index import (
+    PinnedRetrievalIndex, RetrievalMatch, RetrievalSearchResult, RetrievalSyncResult,
+    rebuild_retrieval_index, synchronize_retrieval_index, open_retrieval_index,
+)
+
 from .knowledge_catalog import (
     CATALOG_SCHEMA_VERSION, CATALOG_CONTRACT_VERSION, KnowledgeCatalog, KnowledgeCatalogError,
     build_knowledge_catalog, generate_knowledge_catalog, encode_knowledge_catalog, require_catalog_snapshot,
@@ -197,6 +207,10 @@ from .gold_history import (
 from .gold_commit import commit_prepared_integration, integrate_source_knowledge
 
 __all__ = [
+    "EmbeddingAsset", "EmbeddingProfile", "RetrievalIndexConfig", "RetrievalIndexError",
+    "decode_embedding_profile", "profile_document", "normalize_vector", "cosine_score",
+    "LocalSentenceTransformerEmbedding", "PinnedRetrievalIndex", "RetrievalMatch", "RetrievalSearchResult",
+    "RetrievalSyncResult", "rebuild_retrieval_index", "synchronize_retrieval_index", "open_retrieval_index",
     "CATALOG_SCHEMA_VERSION", "CATALOG_CONTRACT_VERSION", "KnowledgeCatalog", "KnowledgeCatalogError",
     "build_knowledge_catalog", "generate_knowledge_catalog", "encode_knowledge_catalog", "require_catalog_snapshot",
     "HISTORY_SCHEMA_VERSION", "EVENT_SCHEMA_VERSION", "DURABLE_INTEGRATION_CONTRACT_VERSION",
