@@ -277,6 +277,17 @@ class IndexSearchTests(IndexFixture):
             held.search("wave",limit=2)
         self.assertEqual(caught.exception.code,"PROFILE_MISMATCH")
 
+    def test_profile_drift_fails_even_when_filters_match_no_rows_without_inference(self):
+        held=self.open()
+        self.assertEqual(held.search("wave",limit=2,entity_key="absent").matches,())
+        self.embedding.profile=replace(self.embedding.profile,revision="changed-before-query")
+        with patch.object(self.embedding,"token_count",side_effect=AssertionError("No tokenizer needed")), \
+             patch.object(self.embedding,"embed_queries",side_effect=AssertionError("No model needed")):
+            for filters in ({},{"entity_key":"absent"}):
+                with self.subTest(filters=filters),self.assertRaises(RetrievalIndexError) as caught:
+                    held.search("wave",limit=2,**filters)
+                self.assertEqual(caught.exception.code,"PROFILE_MISMATCH")
+
 
 class IndexFailureTests(IndexFixture):
     def setUp(self):super().setUp();self.rebuild()

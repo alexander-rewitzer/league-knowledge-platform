@@ -368,6 +368,7 @@ class PinnedRetrievalIndex:
                     _identity(topic_id, "topic")
                     require(document_id is not None, "TOPIC_REQUIRES_DOCUMENT")
             except ValueError: raise RetrievalIndexError("INVALID_FILTER") from None
+            require(check_capability(self._embedding) == self.profile, "PROFILE_MISMATCH")
             rows = tuple((view, vectors) for view, vectors in self._rows
                 if (entity_namespace is None or view.entity.namespace == entity_namespace)
                 and (entity_key is None or view.entity.entity_key == entity_key)
@@ -376,7 +377,6 @@ class PinnedRetrievalIndex:
                 and (topic_id is None or view.topic.topic_id == topic_id))
             if not rows:
                 return RetrievalSearchResult(self.snapshot_reference, self.profile.fingerprint, self.generation, (), 0, 0, 0)
-            require(check_capability(self._embedding) == self.profile, "PROFILE_MISMATCH")
             start = perf_counter_ns()
             require(count_tokens(self._embedding, query, query=True) <= self.profile.max_tokens, "QUERY_CAPACITY")
             vector = _embed(self._embedding, (query,), query=True)[0]
