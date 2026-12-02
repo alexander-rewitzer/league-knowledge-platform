@@ -43,6 +43,9 @@ class ProfileTests(unittest.TestCase):
         with self.assertRaises(RetrievalIndexError): decode_embedding_profile(value)
         value = profile_document(profile()); value["runtime_versions"] = ["ab"]
         with self.assertRaises(RetrievalIndexError): decode_embedding_profile(value)
+        value = profile_document(profile()); value.pop("preprocessing_version")
+        with self.assertRaises(RetrievalIndexError): decode_embedding_profile(value)
+        with self.assertRaises(RetrievalIndexError): profile(preprocessing_version=2)
 
     def test_vector_validation_and_shared_scorer(self):
         self.assertEqual(normalize_vector((3.0,4.0),2),(0.6,0.8))

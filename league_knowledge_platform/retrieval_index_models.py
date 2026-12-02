@@ -67,6 +67,7 @@ class EmbeddingProfile:
     schema_version: int = 1
     projection_version: int = 1
     window_version: int = 1
+    preprocessing_version: int = 1
     dtype: str = "float32"
     normalize: bool = True
     metric: str = "cosine"
@@ -75,7 +76,7 @@ class EmbeddingProfile:
     def __post_init__(self):
         for value in (self.model_id, self.revision, self.pooling): text(value)
         require(self.revision not in ("main", "master", "latest"), "PROFILE_REVISION")
-        for v in (self.schema_version, self.projection_version, self.window_version):
+        for v in (self.schema_version, self.projection_version, self.window_version, self.preprocessing_version):
             require(type(v) is int and v == 1, "PROFILE_VERSION")
         for v in (self.dimensions, self.max_tokens):
             require(type(v) is int and v > 0, "PROFILE")
@@ -103,7 +104,7 @@ class EmbeddingProfile:
 
 def profile_document(profile):
     return {f: getattr(profile, f) for f in ("model_id", "revision", "dimensions", "max_tokens",
-        "query_prefix", "passage_prefix", "pooling", "schema_version", "projection_version", "window_version",
+        "query_prefix", "passage_prefix", "pooling", "schema_version", "projection_version", "window_version", "preprocessing_version",
         "dtype", "normalize", "metric")} | {"assets": [asdict(a) for a in profile.assets],
         "runtime_versions": [list(v) for v in profile.runtime_versions]}
 

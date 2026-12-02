@@ -158,6 +158,22 @@ class IndexPersistenceTests(IndexFixture):
         with self.assertRaises(RetrievalIndexError):self.open()
         self.assertEqual(len(held.search("wave",limit=2).matches),2)
 
+    def test_pre_policy_index_is_rejected_until_explicit_rebuild(self):
+        self.rebuild()
+        from league_knowledge_platform.retrieval_index_models import json_text
+        with database(self.index.path) as c:
+            metadata=json.loads(c.execute("SELECT payload FROM index_metadata").fetchone()[0])
+            metadata["profile"].pop("preprocessing_version")
+            metadata["profile_sha256"]=sha256(json_text(metadata["profile"]).encode()).hexdigest()
+            c.execute("UPDATE index_metadata SET payload=?",(json_text(metadata),))
+        before=files(self.root);self.embedding.passages.clear()
+        for call in (self.open,self.sync):
+            with self.assertRaises(RetrievalIndexError) as caught:call()
+            self.assertEqual(caught.exception.code,"PROFILE_FIELDS")
+            self.assertEqual(files(self.root),before)
+        self.assertEqual(self.embedding.passages,[])
+        self.rebuild();self.open()
+
     def test_missing_index_requires_explicit_initialization_never_empty_fallback(self):
         for call in (self.sync,self.open):
             with self.assertRaises(RetrievalIndexError) as caught:call()
