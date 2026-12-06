@@ -117,7 +117,7 @@ flowchart LR
     S["Canonical one-source artifacts"] --> P["Validated candidate preparation"]
     P -- "Durable coordinated commit" --> U["GoldKnowledgeUnit contract"]
     U --> M["Canonical Markdown plus metadata"]
-    M -. "Future derived projection" .-> R["Retrieval documents"]
+    M --> R["Derived retrieval passages"]
 ```
 
 Knowledge IDs are independent of text, paths, topics and embeddings. Complete-state validation detects duplicate active/historical IDs and dangling relations/survivors. ACTIVE and MERGED records retain content and source-item provenance; explicit merged links resolve through finite chains without choosing a survivor or rewriting historical IDs/relations. Minimal `related_to` and `contradicts` edges can retain unresolved disagreements without automatic winners. Schema/contract compatibility and document versions are separate from identity.
@@ -126,7 +126,7 @@ Gold source references retain source identity, a relative locator, exact-byte ha
 
 Markdown and metadata are jointly canonical. ACTIVE content is marked by stable knowledge IDs; metadata records exact hashes, placements, provenance and relations. Document IDs survive relocation independently of versions. Changed logical documents require increased versions. Empty Gold is valid, but every canonical document/topic contains ACTIVE units. Pure normalization prunes empty containers while retaining full historical MERGED records in the resolved survivor document's metadata. It does not merge units or delete knowledge/history.
 
-The local store stages complete immutable snapshots, validates all pairs and global references, then atomically selects one through `CURRENT.json` under a minimal local publication guard. Read-only loaders pin that selection. The manifest is integrity/routing metadata, not a second knowledge database. Unselected leftovers are ignored; corruption and stale bases fail explicitly. The durable integration layer uses unselected staging and one shared Gold/history selector. IntegrationPlan, semantic validation and deterministic candidate construction remain separate. Retrieval and automatic orchestration remain planned. See [canonical-document decision](adr/015-canonical-gold-documents.md).
+The local store stages complete immutable snapshots, validates all pairs and global references, then atomically selects one through `CURRENT.json` under a minimal local publication guard. Read-only loaders pin that selection. The manifest is integrity/routing metadata, not a second knowledge database. Unselected leftovers are ignored; corruption and stale bases fail explicitly. The durable integration layer uses unselected staging and one shared Gold/history selector. IntegrationPlan, semantic validation and deterministic candidate construction remain separate. Derived indexing is available separately; agentic answering and automatic orchestration remain planned. See [canonical-document decision](adr/015-canonical-gold-documents.md).
 
 ### Integration governance
 
@@ -181,6 +181,22 @@ flowchart LR
 ```
 
 Construction validates the held complete snapshot without filesystem I/O; the convenience generator explicitly invokes the existing canonical loader, including coordinated-history validation. Repeated queries may retain the matching snapshot and catalog, then check the reference and obtain cached encoding without loading or rebuilding either. Catalog generation and retrieval indexing are independent. The catalog never refreshes CURRENT or determines whether its reference is still current; consumers must bind it to the same canonical evidence and derived projection. Missing/corrupt storage, invalid input and mismatched reuse fail explicitly. Complete generation has no model-context cutoff or silent omission. No persistent catalog store, embedding, agent loop or prompt preflight is introduced.
+
+### Derived SQLite Retrieval Index
+
+The [index API](../README.md#derived-retrieval-index) maintains its own derived SQLite database, independent of the structural catalog and existing source/run databases. Explicit maintenance reads validated canonical Gold/history and fingerprints logical Markdown/metadata pairs. Only changed documents are re-windowed/re-embedded; obsolete vectors are removed. One transaction publishes complete rows and ready snapshot/version/profile identity. Explicit rebuild validates a fresh sibling database before atomic replacement; normal synchronization never silently rebuilds a mismatched profile.
+
+```mermaid
+flowchart LR
+    G["Pinned canonical Gold X"] --> D["Changed document projection"]
+    D --> E["Versioned local embedding profile"]
+    E --> S["SQLite atomic ready state for X"]
+    S --> R["Read-only capture and exact cosine search"]
+    G --> R
+    R --> Q["Reusable immutable session for X"]
+```
+
+All ACTIVE content and relevant structural context remain covered by tokenizer-aware derived windows; no window creates canonical knowledge identity. Search deduplicates by knowledge ID, retains document-qualified Topic context, and resolves canonical content/provenance from the same pinned state. MERGED identities remain historical lookup records. Immutable sessions close SQL after validated capture, so repeated queries need no canonical reload/index reconstruction and later publication cannot mix versions. Query-time reads do not initialize, synchronize or repair state. Profile/model replacement requires explicit rebuild. No model is validated as optimal by default; qualification needs approved local assets and reviewed labels. The small offline runner separates technical fixture evidence and local retrieval-stage timings from eventual empirical answer quality/end-to-end latency. No agent loop, provider fallback, vector service or benchmark framework is introduced.
 
 ### Semantic Gold preparation and durable commit boundary
 
@@ -258,9 +274,9 @@ Run summaries derive counts from the original stored targets. Retryable work lea
 
 Additional sources may create or enrich knowledge, overlap with existing knowledge, expose conflicts, or yield `NO_CHANGE` through explicit curation APIs. Gold evolves through governed integration with existing knowledge rather than a separate rebuild for every source. These are supported integration outcomes, not guaranteed marginal knowledge gain.
 
-Run progress and per-target acquisition results are implemented. Wider operational SQL responsibilities, including raw knowledge-change counts and Gold index synchronization state, remain planned. Raw counts will support comparison of marginal knowledge gain across repeated runs; V1 has no synthetic aggregate score or automatic stop threshold. Schemas for those additional responsibilities remain future technical design work.
+Run progress, per-target acquisition results and separate derived Gold index synchronization state are implemented. Wider operational SQL responsibilities, including raw knowledge-change counts, remain planned. Raw counts will support comparison of marginal knowledge gain across repeated runs; V1 has no synthetic aggregate score or automatic stop threshold. Schemas for those additional responsibilities remain future technical design work.
 
-The planned local retrieval/vector index serves the Gold Wiki but is not authoritative. Changed Gold documents are re-chunked and re-embedded, their vectors are upserted, stale vectors are removed where applicable, and synchronization state is updated. A full rebuild after each curation run is not required. No vector database product is mandated.
+The local retrieval/vector index serves the Gold Wiki but is not authoritative. Changed Gold documents are re-chunked and re-embedded, their vectors are upserted, stale vectors are removed where applicable, and synchronization state is updated. A full rebuild after each curation run is not required. No vector database product is mandated.
 
 The V1 design runs locally with filesystem Bronze/Silver/Gold artifacts and local operational and retrieval stores. External source/search and LLM APIs are used where needed. Azure infrastructure and Azure AI Search are not V1 requirements; Azure remains a possible later deployment direction.
 
@@ -302,7 +318,7 @@ flowchart TD
 | Workstream | Priority and scope |
 | --- | --- |
 | A — Core Knowledge System | Technical implementation through durable canonical Gold and append-only integration history. Final end-to-end acceptance is pending. |
-| B — Retrieval / Answering | Later: build the serving/query-time path over canonical Gold. Retrieval remains derived/rebuildable and is not implemented. |
+| B — Retrieval / Answering | Derived incremental indexing and pinned exact search are implemented; the stateless agent/answering path remains planned. |
 | C — Baselines | Later: Fixed-Size RAG, Generic Agentic Preparation and Live Web Search Agent, with the purpose-built system as the system under test. No baseline system is implemented. |
 | D — Experimental Evaluation | Later: evaluation dataset → ground truth / required evidence → experiment configuration freeze → runs → metrics → analysis. No comparative results exist. |
 
