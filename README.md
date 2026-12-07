@@ -34,6 +34,7 @@ The project does not start from a pre-structured knowledge base. Its preparation
 
 The **Core Knowledge Preparation** path is implemented from Source Acquisition through durable canonical Gold integration, with semantic validation, source provenance, append-only integration history, Change Events and idempotent replay. **Core V1 is not yet live-E2E accepted**; implementation and offline tests do not establish successful live acceptance.
 
+Retrieval & Answering V1 development proceeds **in parallel with Core closure**, using the existing Gold contracts. Deterministic Knowledge Catalog generation and immutable snapshot-bound reuse are implemented. The Retrieval Index, automatic agent-context injection/preflight and stateless multi-hop answering remain planned. The next research experiments are the RQ1 out-of-the-box systems benchmark and RQ2 fixed-size preparation comparison; generic preparation is deferred. See [Experimental Evaluation](#experimental-evaluation).
 Retrieval & Answering V1 development proceeds **in parallel with Core closure**, using the existing Gold contracts. Its derived Knowledge Catalog and incremental Retrieval Index are implemented; the stateless multi-hop agent remains planned. The next research experiments are the RQ1 out-of-the-box systems benchmark and RQ2 fixed-size preparation comparison; generic preparation is deferred. See [Experimental Evaluation](#experimental-evaluation).
 
 ### Data Sources
@@ -127,6 +128,7 @@ Collection returns at most 20 unique unseen candidates. Duration is an eligibili
 
 The run service invokes the Bronze integration API with the original in-memory selected source. Bronze persistence and validation precede catalog registration and the final run-state commit. Discovery, ranking, transcript acquisition and semantic selection do not persist their transient candidates.
 
+The platform as a whole remains in development. Standalone extraction produces transient proposals; section-level validation publishes durable checkpoints, and source audit consolidates them into canonical knowledge for one source. Gold provides model/identity contracts, canonical Markdown/metadata pairs and local snapshot storage. Semantic preparation, the deterministic durable writer/commit boundary and reusable Knowledge Catalog generation are implemented. Retrieval indexing, initial agent-context injection/preflight and query-time answering remain planned while Retrieval development proceeds in parallel. Core V1 live-E2E acceptance is still pending. Knowledge preparation stages are explicit operations outside acquisition-run orchestration. Neither the RQ1 benchmark nor the RQ2 fixed-size baseline/comparison is complete; RQ3 generic-harness work is deferred. Offline tests do not demonstrate live provider availability, semantic model quality or a research advantage.
 The platform as a whole remains in development. Standalone extraction produces transient proposals; section-level validation publishes durable checkpoints, and source audit consolidates them into canonical knowledge for one source. Gold provides model/identity contracts, canonical Markdown/metadata pairs and local snapshot storage. Semantic preparation and the deterministic durable writer/commit boundary are implemented. The derived Knowledge Catalog and retrieval index are implemented; the query-time answering path remains planned while Retrieval development proceeds in parallel. Core V1 live-E2E acceptance is still pending. Knowledge preparation stages are explicit operations outside acquisition-run orchestration. Neither the RQ1 benchmark nor the RQ2 fixed-size baseline/comparison is complete; RQ3 generic-harness work is deferred. Offline tests do not demonstrate live provider availability, semantic model quality or a research advantage.
 
 ## Agentic Knowledge Curation
@@ -184,13 +186,13 @@ An optional later analysis asks how incremental Gold integration compares with f
 
 More sources may improve, degrade or leave answer quality unchanged. Consolidation can introduce errors or obscure distinctions, and incremental integration does not guarantee recovery of previously lost knowledge. Identical successfully integrated artifacts replay idempotently rather than being automatically semantically reprocessed. This is an exploratory RQ2 analysis, not a new primary question or mandatory V1 milestone.
 
-The later experiment freeze will specify the corpus/questions and required evidence, scoring and repetitions, timing/percentile protocol, baseline chunk size/overlap, models, embedding/index/reranker choices and resource limits. No baseline technology or generic-harness design is selected here. Earlier comparison sketches in [scope](docs/scope.md#future-comparative-evaluation) and [architecture](docs/architecture.md#planned-comparative-evaluation) predate these research priorities; the implementation architecture and its history remain unchanged.
+The later experiment freeze will specify the corpus/questions and required evidence, scoring and repetitions, timing/percentile protocol, baseline chunk size/overlap, models, embedding/index/reranker choices and resource limits. No baseline technology or generic-harness design is selected here. See [scope](docs/scope.md#future-comparative-evaluation) and [architecture](docs/architecture.md#planned-comparative-evaluation) for the comparison boundaries; the implementation architecture and its history remain unchanged.
 
 ## Planned Retrieval & Answering V1
 
 The planned query-time system is a **stateless, fully agentic multi-hop retriever and answerer**. Each query starts with an automatically supplied compact Knowledge Catalog describing the available Entities, Documents and Topics with valid lookup references. General concepts are discoverable independently of Champion Guides, without an initial model-controlled discovery call or invented semantic links. KnowledgeUnit contents are obtained through retrieval rather than loaded wholesale into the initial prompt.
 
-The Catalog and incrementally maintained Retrieval Index are separate, rebuildable projections of canonical Gold and must match the same pinned snapshot. Bounded read-only tools retrieve units, context and provenance for evidence-grounded synthesis. Application code validates references; LLMs never create authoritative technical IDs. Current Gold inspection provides preparation-time lookup and lexical search, not a completed query-time Retrieval system.
+Catalog generation and immutable reuse are implemented through the [Knowledge Catalog API](#knowledge-catalog). The planned incrementally maintained Retrieval Index is a separate rebuildable projection; future query context must bind it, the Catalog and canonical evidence to the same pinned snapshot. Planned bounded read-only tools retrieve units, context and provenance for evidence-grounded synthesis. Application code validates references; LLMs never create authoritative technical IDs. Current Gold inspection provides preparation-time lookup and lexical search, not a completed query-time Retrieval system.
 
 V1 requires the complete compact Catalog or an explicit failure before the first LLM call if the full initial context and execution reserves cannot fit. No silent truncation or automatic alternative strategy is planned. Catalog overhead belongs in query-time measurement. These are planned capabilities, not delivered answering behavior or evidence of benchmark performance; exact index/model/reranker and numerical resource settings remain open.
 
@@ -198,6 +200,7 @@ V1 requires the complete compact Catalog or an explicit failure before the first
 
 - **Local-first V1:** Local artifacts and stores, with external source/search and LLM APIs where required. Azure remains a possible future deployment target.
 - **Traceable medallion layers:** Bronze retains selected raw sources; Silver remains source-faithful; Gold is the canonical, adaptive Markdown Knowledge Wiki with provenance and visible contradictions.
+- **Derived retrieval:** Implemented Knowledge Catalog generation and the planned local Retrieval Index are separate projections of Gold; index synchronization will be incremental. Query context and evidence must identify the same pinned Gold state. A relation-aware representation does not require a new graph database or fixed Gold ontology.
 - **Derived retrieval:** The Knowledge Catalog and local Retrieval Index are derived from Gold; index synchronization is incremental. Query context and evidence must identify the same pinned Gold state. A relation-aware representation does not require a new graph database or fixed Gold ontology.
 - **Controlled integration:** Transient candidates remain unpersisted; Gold preparation validates proposed changes before deterministic candidate construction, followed by a separate durable commit with exact-base and history checks.
 - **Human-supervised development:** Versioned plans, human design approval, validation, and human PR review/merge follow the [development workflow](docs/development-workflow.md).
@@ -222,6 +225,8 @@ See [V1 scope](docs/scope.md), [architecture](docs/architecture.md), and the [ar
 | Implemented | Adaptive Gold integration preparation, eight-gate validation/refinement and deterministic candidate Gold |
 | Implemented | Durable canonical Gold commit, append-only integration history, Change Events and replay |
 | Pending — Core acceptance | Final live-E2E acceptance of the implemented Core Knowledge Preparation path; Core V1 is not yet accepted |
+| Implemented — Retrieval foundation | Deterministic full Knowledge Catalog generation, immutable encoding and snapshot-bound reuse |
+| Parallel development — Retrieval V1 | Planned incremental Retrieval Index, automatic initial Catalog injection/preflight and stateless multi-hop retrieval/answering over stable Gold contracts |
 | Parallel development — Retrieval V1 | Implemented derived Knowledge Catalog and incremental Retrieval Index; stateless multi-hop retrieval/answering remains planned over stable Gold contracts |
 | Planned instrumentation | Raw knowledge-change metrics and query-time observability, including Catalog overhead |
 | Planned — RQ1 | Practical comparison against a strong out-of-the-box major-lab system |
@@ -232,6 +237,7 @@ See [V1 scope](docs/scope.md), [architecture](docs/architecture.md), and the [ar
 | Workstream | Priority and scope |
 | --- | --- |
 | A — Core Knowledge System | Technical implementation through durable canonical Gold and append-only integration history. Live-E2E closure remains open. |
+| B — Retrieval / Answering | Development proceeds in parallel with Core closure. Catalog generation/reuse is implemented; index, context injection and answering remain planned. No completed retrieval benchmark exists. |
 | B — Retrieval / Answering | Development proceeds in parallel with Core closure. Catalog and index are implemented; stateless multi-hop answering remains planned. No completed retrieval benchmark exists. |
 | C — Core experiments | Next priorities: RQ1 practical out-of-the-box comparison, then RQ2 same-corpus Fixed-Size RAG comparison. No baseline implementation begins with this roadmap update. |
 | D — Experimental Evaluation | Later: questions and required evidence → configuration freeze → comparative runs → quality/latency analysis. RQ3 remains conditional and deferred. |
@@ -240,11 +246,13 @@ The accepted V1 design calls for manually initiated, resumable runs across the C
 
 ## Usage and Development
 
-The following APIs are implemented acquisition components. The examples perform live source access only where explicitly indicated; offline tests use injected responses.
+Start with the [local offline getting-started walkthrough](docs/getting-started.md) for setup, temporary Gold/Catalog reuse and existing offline tests without credentials. The API reference below covers implemented acquisition and preparation components. Examples perform live source access only where explicitly indicated; offline tests use injected responses.
 
 ## Champion target loading and YouTube discovery
 
 The committed `data/champion_targets.json` catalog is loaded locally with `load_targets()`. Loading validates the complete catalog and raises `TargetLoadError` if it cannot be used. No Riot request is needed at runtime.
+
+For deliberate roster maintenance, the existing [Champion catalog CLI](docs/getting-started.md#champion-catalog-maintenance-online) provides `generate`, `check` and `--output`. Both maintenance operations access Data Dragon; `check` is an online comparison against the catalog's recorded roster version, not the offline `load_targets()` validation.
 
 Set `YOUTUBE_API_KEY` in the environment before discovery. Keep the key out of repository files and logs. Python 3.10 or newer is required. The discovery API returns one search page per call, including normalized video metadata and a target-bound continuation cursor:
 
