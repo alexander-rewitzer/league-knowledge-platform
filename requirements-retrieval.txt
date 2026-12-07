@@ -1,0 +1,3 @@
+# Optional local CPU embedding adapter. No model assets are installed by pip.
+# A production EmbeddingProfile additionally pins all runtime/asset identities.
+sentence-transformers==6.3.0
