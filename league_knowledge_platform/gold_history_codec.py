@@ -32,6 +32,8 @@ def document(record):
     data = asdict(record)
     if record.schema_version == 1:
         del data["coverage"]
+        for operation in data["operations"]:
+            del operation["reused_source_item_ids"]
     return _document_value(data)
 
 
@@ -76,10 +78,15 @@ def _placement(value):
     return GoldCreatedPlacement(value["knowledge_id"], GoldPlacementIntent(**keys(value["placement"], GoldPlacementIntent)))
 
 
-def _audit(value):
-    value = dict(keys(value, GoldOperationAudit))
+def _audit(value, history_version):
+    names = {field.name for field in fields(GoldOperationAudit)}
+    if history_version == 1:
+        names.remove("reused_source_item_ids")
+    value = dict(keys(value, " ".join(names)))
     value["kind"] = GoldOperationKind(value["kind"])
-    for name in ("source_item_ids", "affected_knowledge_ids", "merged_ids"):
+    for name in ("source_item_ids", "affected_knowledge_ids", "merged_ids", "reused_source_item_ids"):
+        if name not in value:
+            continue
         value[name] = tuple(array(value[name]))
     value["new_placements"] = tuple(_placement(v) for v in array(value["new_placements"]))
     value["support"] = tuple(_addition(v) for v in array(value["support"]))
@@ -125,7 +132,7 @@ def decode_integration_record(value):
         for name in ("base_reference", "result_reference"):
             value[name] = GoldSnapshotReference(**keys(value[name], GoldSnapshotReference))
         value["source_item_ids"] = tuple(array(value["source_item_ids"]))
-        value["operations"] = tuple(_audit(v) for v in array(value["operations"]))
+        value["operations"] = tuple(_audit(v, value["schema_version"]) for v in array(value["operations"]))
         rounds = []
         for r in array(value["rounds"]):
             r = dict(keys(r, GoldRoundAudit))

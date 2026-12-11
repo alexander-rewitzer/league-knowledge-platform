@@ -178,6 +178,7 @@ class IntegrationPlan:
     proposed_layout: tuple[GoldDocumentLayout, ...] = field(repr=False)
     metadata: SemanticCallMetadata
     dispositions: tuple[GoldItemDisposition, ...] | None = field(default=None, repr=False)
+    reused_support: tuple[tuple[str, tuple[str, ...]], ...] = ()
 
     def __post_init__(self):
         require(type(self.schema_version) is int and type(self.integration_contract_version) is int
@@ -194,6 +195,16 @@ class IntegrationPlan:
                 "OPERATIONS")
         require((self.schema_version == 1 and self.dispositions is None)
                 or (self.schema_version == 2 and type(self.dispositions) is tuple), "DISPOSITIONS")
+        require(type(self.reused_support) is tuple and (self.schema_version == 2 or not self.reused_support),
+                "REUSED_SUPPORT_SHAPE")
+        for entry in self.reused_support:
+            require(type(entry) is tuple and len(entry) == 2 and type(entry[0]) is str and bool(entry[1]),
+                    "REUSED_SUPPORT_SHAPE")
+            strings(entry[1])
+        operation_ids = tuple(operation_id for operation_id, _ in self.reused_support)
+        require(len(set(operation_ids)) == len(operation_ids)
+                and set(operation_ids) <= {operation.operation_id for operation in self.operations},
+                "REUSED_SUPPORT_OPERATION")
         require(len({d.document_id for d in self.proposed_layout}) == len(self.proposed_layout), "LAYOUT")
 
 

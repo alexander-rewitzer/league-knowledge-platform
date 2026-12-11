@@ -35,7 +35,8 @@ def support_catalog(observed_provenance):
     return result
 
 
-def construct_provenance(kind, payload, source, contributors, base_units, supports, *, compact=False):
+def construct_provenance(kind, payload, source, contributors, base_units, supports, *,
+                         compact=False, omitted_items=frozenset(), reused_items=None):
     """Project associations once; the existing canonical governance still validates them."""
     require(type(payload) is dict, "FIELDS")
     canonical_fields = {field.name for field in fields(GoldKnowledgeUnit)} - {"provenance"}
@@ -44,7 +45,7 @@ def construct_provenance(kind, payload, source, contributors, base_units, suppor
     def incoming(identities):
         return {GoldProvenance(source.reference, identity) for identity in identities}
 
-    def resulting_unit(value, required):
+    def resulting_unit(value, required, retained=()):
         if compact:
             _fields(value, unit_fields - {"status", "merged_into"})
             value = {**value, "status": "ACTIVE", "merged_into": None}
@@ -52,7 +53,15 @@ def construct_provenance(kind, payload, source, contributors, base_units, suppor
             _fields(value, unit_fields)
         extra = association_ids(value["additional_source_item_ids"], source.item_ids)
         selected = association_ids(value["existing_support_refs"], supports.keys())
-        provenance = required | incoming(extra) | {supports[key] for key in selected}
+        explicit = incoming(extra) | {supports[key] for key in selected}
+        exact_incoming = {ref for ref in explicit if ref.source_knowledge_artifact == source.reference}
+        require(not any(ref.source_item_id in omitted_items for ref in exact_incoming), "OMITTED_SUPPORT")
+        if reused_items is not None:
+            # A deliberately selected reference may already be on the target.
+            # Record that attribution without turning it into a provenance addition.
+            reused_items.update(ref.source_item_id for ref in exact_incoming.intersection(retained)
+                                if ref.source_item_id not in contributors)
+        provenance = required | explicit
         return {**{name: value[name] for name in canonical_fields},
                 "provenance": [asdict(p) for p in sorted(provenance, key=GoldProvenance._sort_key)]}
 
@@ -67,11 +76,13 @@ def construct_provenance(kind, payload, source, contributors, base_units, suppor
         _fields(intent, ("unit", "placement"))
         payload["new_unit"] = {**intent, "unit": resulting_unit(intent["unit"], required)}
     elif kind in ("ENRICH", "REWRITE"):
-        required |= original_support((payload["target_knowledge_id"],))
-        payload["resulting_unit"] = resulting_unit(payload["resulting_unit"], required)
+        retained = original_support((payload["target_knowledge_id"],))
+        payload["resulting_unit"] = resulting_unit(payload["resulting_unit"], required | retained, retained)
     elif kind == "MERGE":
         required |= original_support(payload["target_knowledge_ids"])
-        payload["survivor_unit"] = resulting_unit(payload["survivor_unit"], required)
+        survivor = payload["survivor_unit"]
+        existing = base_units.get(survivor["knowledge_id"])
+        payload["survivor_unit"] = resulting_unit(survivor, required, existing.provenance if existing else ())
     elif kind == "FLAG_CONFLICT":
         require(type(payload["new_claims"]) is list, "ARRAY")
         claims = []

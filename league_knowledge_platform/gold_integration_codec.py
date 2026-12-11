@@ -43,6 +43,8 @@ def plan_document(plan):
             "proposed_layout": [asdict(d) for d in plan.proposed_layout]}
     if plan.schema_version == 2:
         result["dispositions"] = [asdict(row) for row in plan.dispositions]
+        if plan.reused_support:
+            result["reused_support"] = dict(plan.reused_support)
     return result
 
 
@@ -185,7 +187,31 @@ def proposal_to_plan(document, request, metadata, observed_ids, observed_topics,
                 declare(topic["topic_id"], "topic")
                 declared_topics.add((doc_id, identity(topic["topic_id"], "topic")))
 
+    dispositions = None
+    omitted_items = frozenset()
+    if version == 2:
+        with _output_stage("DISPOSITIONS"):
+            groups = keys(document["dispositions"], "integrated represented redundant omitted")
+            rows = [GoldItemDisposition(i, "INTEGRATED")
+                    for i in association_ids(groups["integrated"], source_item_ids)]
+            for row in array(groups["represented"]):
+                keys(row, "item gold reason")
+                targets = tuple(identity(i, "unit") for i in array(row["gold"]))
+                require(set(targets) <= observed_ids, "UNOBSERVED_GOLD_ID")
+                rows.append(GoldItemDisposition(row["item"], "ALREADY_REPRESENTED", targets, reason=row["reason"]))
+            for row in array(groups["redundant"]):
+                keys(row, "item same_as")
+                rows.append(GoldItemDisposition(row["item"], "REDUNDANT",
+                                                tuple(association_ids(row["same_as"], source_item_ids, nonempty=True))))
+            for row in array(groups["omitted"]):
+                keys(row, "item category reason")
+                rows.append(GoldItemDisposition(row["item"], "OMITTED", reason_category=row["category"], reason=row["reason"]))
+            association_ids([row.source_item_id for row in rows], source_item_ids)
+            require({row.source_item_id for row in rows} == source_item_ids, "MISSING_DISPOSITIONS")
+            dispositions = tuple(sorted(rows, key=lambda row: row.source_item_id))
+            omitted_items = frozenset(row.source_item_id for row in rows if row.status == "OMITTED")
     operations = []
+    reused_support = []
     base_units = {unit.knowledge_id: unit for doc in inspection.snapshot.documents
                   for unit in doc.units + doc.historical_units}
     for index, draft in enumerate(document["operations"], 1):
@@ -193,9 +219,14 @@ def proposal_to_plan(document, request, metadata, observed_ids, observed_topics,
             contributors = association_ids(draft["source_item_ids"], source_item_ids, nonempty=True)
             value = {k: v for k, v in draft.items() if k != "source_item_ids"}
             value = resolve(value)
+            retained = set()
+            operation_id = f"op-{index}"
             value["payload"] = construct_provenance(value["kind"], value["payload"], source, contributors, base_units,
-                                                    supports, compact=version == 2)
-            value.update(operation_id=f"op-{index}", operation_schema_version=OPERATION_SCHEMA_VERSION,
+                supports, compact=version == 2, omitted_items=omitted_items,
+                reused_items=retained if version == 2 else None)
+            if retained:
+                reused_support.append((operation_id, tuple(sorted(retained))))
+            value.update(operation_id=operation_id, operation_schema_version=OPERATION_SCHEMA_VERSION,
                 governance_contract_version=GOVERNANCE_CONTRACT_VERSION,
                 source_refs=[{"source_knowledge_artifact": source_reference, "source_item_id": i} for i in contributors])
             operations.append(decode_gold_operation(json.dumps(value, ensure_ascii=False).encode("utf-8")))
@@ -220,29 +251,8 @@ def proposal_to_plan(document, request, metadata, observed_ids, observed_topics,
         entity = keys(layout["entity"], "namespace entity_key display_name")
         layouts.append(GoldDocumentLayout(GoldDocumentVersion(doc_id, 1), layout["title"], GoldEntity(**entity),
                                            layout["domain_key"], tuple(topics)))
-    dispositions = None
-    if version == 2:
-        with _output_stage("DISPOSITIONS"):
-            groups = keys(document["dispositions"], "integrated represented redundant omitted")
-            rows = [GoldItemDisposition(i, "INTEGRATED")
-                    for i in association_ids(groups["integrated"], source_item_ids)]
-            for row in array(groups["represented"]):
-                keys(row, "item gold reason")
-                targets = tuple(identity(i, "unit") for i in array(row["gold"]))
-                require(set(targets) <= observed_ids, "UNOBSERVED_GOLD_ID")
-                rows.append(GoldItemDisposition(row["item"], "ALREADY_REPRESENTED", targets, reason=row["reason"]))
-            for row in array(groups["redundant"]):
-                keys(row, "item same_as")
-                rows.append(GoldItemDisposition(row["item"], "REDUNDANT",
-                                                tuple(association_ids(row["same_as"], source_item_ids, nonempty=True))))
-            for row in array(groups["omitted"]):
-                keys(row, "item category reason")
-                rows.append(GoldItemDisposition(row["item"], "OMITTED", reason_category=row["category"], reason=row["reason"]))
-            association_ids([row.source_item_id for row in rows], source_item_ids)
-            require({row.source_item_id for row in rows} == source_item_ids, "MISSING_DISPOSITIONS")
-            dispositions = tuple(sorted(rows, key=lambda row: row.source_item_id))
     return IntegrationPlan(version, version, source.reference, inspection.reference, tuple(operations),
-                           tuple(layouts), metadata, dispositions)
+                           tuple(layouts), metadata, dispositions, tuple(reused_support))
 
 
 def evaluation_document(evaluation):

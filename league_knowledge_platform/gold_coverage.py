@@ -62,7 +62,6 @@ def validate_dispositions(dispositions, item_ids, check):
                 del pending[parent]
                 ready.append(parent)
     check(not pending, "REDUNDANCY_CYCLE")
-    check(not by_id or bool(ready), "NO_REPRESENTED_SOURCE_ITEMS")
     return by_id
 
 
@@ -122,7 +121,8 @@ def coverage_links(dispositions, source_reference, effects, operations):
                           if addition.knowledge_id == target
                           and addition.provenance.source_knowledge_artifact == source_reference}
             newly_created = kind in {"CREATE", "FLAG_CONFLICT"}
-            attributed = additional if newly_created else set(operation.source_item_ids) | additional
+            attributed = additional if newly_created else (
+                set(operation.source_item_ids) | additional | set(operation.reused_source_item_ids))
             for item in integrated & attributed & content_support[target]:
                 links.add((item, operation.operation_id, target))
     return tuple(sorted(links))
@@ -144,6 +144,19 @@ def validate_coverage_effects(receipt, item_ids, source_reference, before, effec
     contributors = {item for operation in operations for item in operation.source_item_ids}
     support = {a.provenance.source_item_id for a in effects.provenance_additions
                if a.provenance.source_knowledge_artifact == source_reference}
+    after_changes = {change.knowledge_id: change.after for change in effects.units}
+    for operation in operations:
+        if not operation.reused_source_item_ids:
+            continue
+        target = operation.survivor_id or operation.affected_knowledge_ids[0]
+        check(target in before, "REUSED_SUPPORT_TARGET")
+        original, final = before[target], after_changes.get(target, before[target])
+        exact = {ref.source_item_id for ref in set(original.provenance).intersection(final.provenance)
+                 if ref.source_knowledge_artifact == source_reference}
+        selected = set(operation.reused_source_item_ids)
+        check(selected <= exact & rows.keys() and not selected.intersection(operation.source_item_ids),
+              "REUSED_SUPPORT_REFERENCE")
+        support.update(selected)
     check(not omitted.intersection(contributors | support), "OMITTED_SUPPORT")
     integrated_support = {item for item, _, _ in links}
     for row in rows.values():
@@ -152,3 +165,4 @@ def validate_coverage_effects(receipt, item_ids, source_reference, before, effec
         elif row.status == "ALREADY_REPRESENTED":
             check(all(ref in before and before[ref].status is GoldStatus.ACTIVE for ref in row.references),
                   "REPRESENTED_REFERENCE")
+    check(not rows or len(omitted) < len(rows), "NO_REPRESENTED_SOURCE_ITEMS")

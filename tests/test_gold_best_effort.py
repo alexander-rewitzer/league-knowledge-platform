@@ -61,6 +61,10 @@ class BestEffortTests(unittest.TestCase):
         draft = compact_create(incoming, [[self.item, self.other]], ledger)
         result, http, _ = self.run_draft(incoming, draft)
         self.assertEqual(len(http.calls), 1)
+        provider_request = json.loads(http.calls[0][0].body)
+        instructions = provider_request["messages"][0]["content"]
+        self.assertIn('{"namespace": ..., "entity_key": ..., "display_name": ...}', instructions)
+        self.assertIn('[a-z0-9][a-z0-9_-]{0,79}', instructions)
         record = result.integration
         receipt = record.coverage
         self.assertEqual((receipt.total, receipt.integrated, receipt.already_represented,
@@ -106,10 +110,13 @@ class BestEffortTests(unittest.TestCase):
         incoming = source(self.item, self.other)
         before = core.load_gold_history(self.gold)
         judge = FakeValidator()
+        ledger = dispositions(omitted=[omit(self.item), omit(self.other)])
         with self.assertRaises(core.GoldHistoryError) as caught:
-            self.run_draft(incoming, empty_draft(dispositions(omitted=[omit(self.item), omit(self.other)])),
-                           validator=judge)
+            self.run_draft(incoming, empty_draft(ledger), validator=judge)
         self.assertEqual(caught.exception.code, "NO_REPRESENTED_SOURCE_ITEMS")
+        with self.assertRaises(core.GoldHistoryError) as caught:
+            self.run_draft(incoming, compact_create(incoming, [[self.item]], ledger), validator=judge)
+        self.assertEqual(caught.exception.code, "OMITTED_CONTRIBUTOR")
         self.assertEqual(judge.calls, [])
         self.assertEqual(core.load_gold_history(self.gold), before)
         self.assertIsNone(before.find_integration(incoming.reference))
@@ -213,6 +220,8 @@ class BestEffortTests(unittest.TestCase):
         node = json.loads(old_node.read_bytes())
         old_document = node["integration"]
         del old_document["coverage"]
+        for operation in old_document["operations"]:
+            del operation["reused_source_item_ids"]
         for field in ("schema_version", "integration_contract_version",
                       "preparation_schema_version", "preparation_contract_version"):
             old_document[field] = 1
@@ -296,6 +305,48 @@ class BestEffortTests(unittest.TestCase):
         self.assertEqual(record.coverage.integrated_links, ((self.item, "op-1", old.knowledge_id),))
         self.assertEqual(tuple(event.event_type.value for event in record.events), ("KNOWLEDGE_ENRICHED",))
         self.assertEqual(core.load_gold_history(self.gold).integrations, (record,))
+
+    def test_explicit_reuse_of_existing_exact_support_is_checked_and_audited(self):
+        incoming = source(self.item, self.other)
+        document, = BASE.documents
+        old, other = document.units
+        existing = core.GoldProvenance(incoming.reference, self.other)
+        old = replace(old, provenance=(*old.provenance, existing))
+        self.seed(core.GoldSnapshot((replace(document, units=(old, other)),)))
+        ledger = dispositions(integrated=[self.item], omitted=[omit(self.other)])
+        draft = empty_draft(ledger)
+        unit = {"knowledge_id": old.knowledge_id, "content": old.content + " Include reset timing.",
+                "relations": [], "additional_source_item_ids": [self.other], "existing_support_refs": []}
+        draft["proposal"]["operations"] = [{"kind": "ENRICH", "source_item_ids": [self.item],
+            "rationale": "Add the supported reset condition.", "payload": {
+                "target_knowledge_id": old.knowledge_id, "resulting_unit": unit}}]
+        structure = (200, envelope(structure_query()))
+        judge = FakeValidator()
+        before = core.load_gold_history(self.gold)
+        with self.assertRaises(core.GoldHistoryError) as caught:
+            self.run_draft(incoming, draft, validator=judge, prefix=[structure])
+        self.assertEqual((caught.exception.code, judge.calls), ("OMITTED_SUPPORT", []))
+        self.assertEqual(core.load_gold_history(self.gold), before)
+        unit["additional_source_item_ids"] = []
+        unit["existing_support_refs"] = ["support-" + sha256(json_value(asdict(existing)).encode()).hexdigest()]
+        provenance = (200, envelope({"queries": [{"method": "get_gold_provenance", "arguments": {
+            "knowledge_id": old.knowledge_id}}]}))
+        with self.assertRaises(core.GoldHistoryError) as caught:
+            self.run_draft(incoming, draft, validator=judge, prefix=[structure, provenance])
+        self.assertEqual((caught.exception.code, judge.calls), ("OMITTED_SUPPORT", []))
+        self.assertEqual(core.load_gold_history(self.gold), before)
+        draft["proposal"]["dispositions"] = dispositions(integrated=[self.item, self.other])
+        result, _, _ = self.run_draft(incoming, draft, prefix=[structure, provenance])
+        record = result.integration
+        self.assertEqual(record.coverage.integrated_links,
+                         tuple((item, "op-1", old.knowledge_id) for item in (self.item, self.other)))
+        self.assertEqual(record.operations[0].reused_source_item_ids, (self.other,))
+        self.assertNotIn(existing, {row.provenance for row in record.effects.provenance_additions})
+        self.assertEqual(core.load_gold_history(self.gold).integrations, (record,))
+        with patch("league_knowledge_platform.gold_commit.load_integration_source", return_value=incoming):
+            replay = core.integrate_source_knowledge("B", gold_config=self.gold)
+        self.assertTrue(replay.reused)
+        self.assertEqual(replay.integration, record)
 
     def test_v5_optional_observed_support_and_claim_specific_support(self):
         self.seed(BASE)

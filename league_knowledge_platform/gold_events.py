@@ -20,6 +20,7 @@ def operation_audits(result):
     if result.plan is None:
         return ()
     before = {u.knowledge_id: u for u in validate_gold_snapshot(result.base_snapshot).units}
+    reused_support = dict(result.plan.reused_support)
     values = []
     for o in result.plan.operations:
         p, kind = o.payload, o.kind
@@ -55,7 +56,8 @@ def operation_audits(result):
         values.append(GoldOperationAudit(o.operation_id, kind, tuple(sorted(r.source_item_id for r in o.source_refs)),
             tuple(sorted(set(ids))), new, support, relations, survivor,
             tuple(i for i in ids if i != survivor) if survivor else (),
-            p.conflict_reason if kind is GoldOperationKind.FLAG_CONFLICT else None, o.rationale))
+            p.conflict_reason if kind is GoldOperationKind.FLAG_CONFLICT else None, o.rationale,
+            reused_support.get(o.operation_id, ())))
     return tuple(values)
 
 

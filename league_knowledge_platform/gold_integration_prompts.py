@@ -94,6 +94,8 @@ claim, specify its document_id/topic_id once in placement. The application assem
 existing placements, and assigns the canonical identities, status, merge bookkeeping and provenance.
 Containers declare only newly needed topics/documents. For an existing document give only document_id and its new
 topics. For a new document give document_id, title, entity, domain_key and topics. Each new topic has topic_id and title.
+The exact entity shape is {"namespace": ..., "entity_key": ..., "display_name": ...}. Use routing keys matching
+[a-z0-9][a-z0-9_-]{0,79} for namespace, entity_key and domain_key. Use a readable title and display_name.
 An existing document/topic needs no declaration. New units within a topic follow proposal order.
 The application binds canonical support from contributors and required preserved support. Optional additional_source_item_ids
 and existing_support_refs select actual applicable support from source or observed support keys. Each new conflict claim
@@ -123,4 +125,9 @@ BEST_EFFORT_VALIDATOR_PROMPT = INTEGRATION_VALIDATOR_SYSTEM_PROMPT.replace(
     "exact supplied seven operations fit the semantic situation. Evaluate item-specific omission reasons, equivalence "
     "claims and existing representation. Reject unsupported integration or hidden conflicts. At least one item must "
     "be genuinely integrated or already represented for nonempty input."
+).replace(
+    "Use original source, entire plan and inspected before-state from the same X.",
+    "The optional reused_support maps operation IDs to source-item IDs explicitly selected from exact support "
+    "already on that operation's target. Verify that selected items actually support the proposed content. "
+    "Use original source, entire plan and inspected before-state from the same X."
 )

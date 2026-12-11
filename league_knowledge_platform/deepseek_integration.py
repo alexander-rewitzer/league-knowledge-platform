@@ -244,7 +244,7 @@ class DeepSeekIntegrationAgent(_IntegrationJSONAdapter):
                     code = "INCOMPLETE_DISPOSITIONS"
                 elif code not in {"DUPLICATE_ASSOCIATION", "EMPTY_ASSOCIATION", "UNKNOWN_ASSOCIATION",
                                   "IDENTITY", "UNDECLARED_ALIAS", "UNOBSERVED_GOLD_ID",
-                                  "UNOBSERVED_GOLD_TOPIC", "UNDECLARED_TOPIC", "UNUSED_CONTAINER"}:
+                                  "UNOBSERVED_GOLD_TOPIC", "UNDECLARED_TOPIC", "UNUSED_CONTAINER", "OMITTED_SUPPORT"}:
                     code = "INVALID_PROPOSAL_SHAPE" if stage == "PROPOSAL" else "INVALID_QUERY_SHAPE"
                 diagnostics = getattr(error, "diagnostics", ()) or (AgentOutputDiagnostic(stage),)
                 raise IntegrationOperationalError(code, phase="PROVIDER", diagnostics=diagnostics) from None

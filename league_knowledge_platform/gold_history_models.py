@@ -118,13 +118,18 @@ class GoldOperationAudit:
     merged_ids: tuple[str, ...]
     conflict_reason: str | None = field(repr=False)
     rationale: str = field(repr=False)
+    reused_source_item_ids: tuple[str, ...] = ()
 
     def __post_init__(self):
         _text(self.operation_id)
         _text(self.rationale)
         check(type(self.kind) is GoldOperationKind, "OPERATION_KIND")
-        for values in (self.source_item_ids, self.affected_knowledge_ids, self.merged_ids):
+        for values in (self.source_item_ids, self.affected_knowledge_ids, self.merged_ids, self.reused_source_item_ids):
             strings(values)
+        if self.reused_source_item_ids:
+            check(self.kind in (GoldOperationKind.ENRICH, GoldOperationKind.REWRITE, GoldOperationKind.MERGE)
+                  and (len(self.affected_knowledge_ids) == 1 or self.kind is GoldOperationKind.MERGE),
+                  "REUSED_SUPPORT_TARGET")
         check(bool(self.source_item_ids), "SOURCE_ACCOUNTING")
         for value in self.affected_knowledge_ids + self.merged_ids:
             _identity(value)
@@ -240,6 +245,8 @@ class GoldIntegrationRecord:
         digest(self.candidate_sha256)
         strings(self.source_item_ids)
         members(self.operations, GoldOperationAudit)
+        if self.schema_version == 1:
+            check(all(not operation.reused_source_item_ids for operation in self.operations), "RECORD_VERSION")
         members(self.rounds, GoldRoundAudit)
         members(self.events, GoldChangeEvent)
         check(type(self.effects) is IntegrationEffects, "EFFECTS")
