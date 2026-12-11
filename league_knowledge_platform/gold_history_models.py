@@ -12,6 +12,7 @@ from .gold_store import GoldSnapshotReference
 from .gold_document_models import GoldStorageError
 from .selection_models import SemanticCallMetadata
 from .gold_integration_models import validated_diagnostics
+from .gold_coverage import GoldCoverageReceipt
 
 HISTORY_SCHEMA_VERSION = 1
 EVENT_SCHEMA_VERSION = 1
@@ -218,11 +219,15 @@ class GoldIntegrationRecord:
     context: tuple[tuple[str, str], ...]
     effects: IntegrationEffects = field(repr=False)
     events: tuple[GoldChangeEvent, ...]
+    coverage: GoldCoverageReceipt | None = field(default=None, repr=False)
 
     def __post_init__(self):
-        for v in (self.schema_version, self.integration_contract_version,
-                  self.preparation_schema_version, self.preparation_contract_version):
-            version(v)
+        versions = (self.schema_version, self.integration_contract_version,
+                    self.preparation_schema_version, self.preparation_contract_version)
+        check(all(type(v) is int and v == self.schema_version for v in versions)
+              and self.schema_version in (1, 2), "RECORD_VERSION")
+        check((self.schema_version == 1 and self.coverage is None)
+              or (self.schema_version == 2 and type(self.coverage) is GoldCoverageReceipt), "COVERAGE_RECEIPT")
         _identity(self.integration_id, "integration")
         date(self.timestamp)
         for value, kind in ((self.source_reference, GoldSourceArtifactReference),

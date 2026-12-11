@@ -23,6 +23,7 @@ from .gold_integration_models import (
     PreparedIntegrationResult,
 )
 from .gold_integration import prepare_gold_integration, validate_prepared_integration
+from .gold_coverage import GoldItemDisposition, GoldCoverageReceipt
 from .deepseek_integration import DeepSeekIntegrationConfig, DeepSeekIntegrationAgent, DeepSeekIntegrationValidator
 
 
@@ -217,6 +218,7 @@ __all__ = [
     "GoldHistoryError", "GoldHistoryCompatibilityError", "GoldCommitError", "GoldHistoryReference",
     "GoldEventType", "GoldChangeEvent", "GoldOperationAudit", "GoldRoundAudit", "GoldIntegrationRecord",
     "GoldCommitResult", "GoldHistorySnapshot", "load_gold_history", "initialize_gold_integration_store",
+    "GoldItemDisposition", "GoldCoverageReceipt",
     "enable_gold_integration_history", "commit_prepared_integration", "integrate_source_knowledge",
     "IntegrationConfig", "IntegrationPlan", "IntegrationIssue", "IntegrationGate",
     "IntegrationVerdict", "IntegrationGateEvaluation", "IntegrationEvaluation",

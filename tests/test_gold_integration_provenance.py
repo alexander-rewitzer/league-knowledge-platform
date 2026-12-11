@@ -16,6 +16,7 @@ from gold_integration_fixtures import BASE, FakeAgent, FakeValidator, source, pl
 from test_gold_governance_models import examples, operation, SUPPORT
 from test_gold_models import identity, unit
 from selection_http_fixtures import SelectionHTTPAdapter, envelope, requests
+from test_deepseek_integration import DeepSeekIntegrationAgent
 
 
 def unit_draft(value):

@@ -72,11 +72,12 @@ def commit_prepared_integration(result, *, gold_config=GoldConfig(), clock=None,
             timestamp = datetime.now(timezone.utc) if clock is None else clock()
             if isinstance(timestamp, datetime):
                 timestamp = timestamp.isoformat()
-            record = GoldIntegrationRecord(1, 1, result.schema_version, result.integration_contract_version,
+            record = GoldIntegrationRecord(result.schema_version, result.integration_contract_version,
+                result.schema_version, result.integration_contract_version,
                 "integration-" + uuid4().hex, timestamp, result.source_reference, result.source_item_ids,
                 result.base_reference, target, result.base_sha256, result.candidate_sha256, result.outcome,
                 operation_audits(result), tuple(GoldRoundAudit(r.number, r.plan.metadata, r.evaluation.metadata,
-                    r.evaluation.decision) for r in result.rounds), result.context, result.effects, ())
+                    r.evaluation.decision) for r in result.rounds), result.context, result.effects, (), result.coverage)
             record = replace(record, events=derive_gold_events(record, result.base_snapshot, result.candidate_snapshot))
             identity = uuid4().hex
             content = encode_history(history_node(identity, view.reference, result.base_reference, target,

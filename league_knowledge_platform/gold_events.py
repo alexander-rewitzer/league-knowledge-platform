@@ -9,6 +9,7 @@ from .gold_governance import _new_intents
 from .gold_governance_models import (GoldOperationKind, GoldCreatePayload, GoldNewUnitIntent, GoldFlagConflictPayload,
                                     GoldProvenanceAddition, GoldRelationIntent)
 from .gold_models import GoldContractState, GoldStatus, GoldProvenance, GoldRelationKind
+from .gold_coverage import validate_coverage_effects
 from .gold_history_models import (
     GoldChangeEvent, GoldEventType as Event, GoldOperationAudit, GoldCreatedPlacement,
     check,
@@ -74,7 +75,11 @@ def validate_audited_state(record, base, candidate):
     after = {u.knowledge_id: u for u in validate_gold_snapshot(candidate).units}
     check(len({o.operation_id for o in record.operations}) == len(record.operations), "OPERATION_IDS")
     items = set(record.source_item_ids)
-    check({i for o in record.operations for i in o.source_item_ids} == items, "SOURCE_ACCOUNTING")
+    if record.schema_version == 1:
+        check({i for o in record.operations for i in o.source_item_ids} == items, "SOURCE_ACCOUNTING")
+    else:
+        validate_coverage_effects(record.coverage, items, record.source_reference,
+                                  before, record.effects, record.operations, check)
     check(all(set(o.source_item_ids) <= items for o in record.operations), "SOURCE_ACCOUNTING")
     check(set(before) <= set(after), "KNOWLEDGE_LOSS")
     check(all(set(o.affected_knowledge_ids) <= set(after) for o in record.operations), "OPERATION_TARGET")
@@ -168,7 +173,8 @@ def validate_audited_state(record, base, candidate):
     if record.outcome == "NO_SOURCE_KNOWLEDGE":
         check(not items and not record.operations and not record.rounds and base == candidate, "EMPTY_RECORD")
     else:
-        check(bool(items) and bool(record.operations) and 1 <= len(record.rounds) <= 3, "SEMANTIC_RECORD")
+        check(bool(items) and (bool(record.operations) or record.schema_version == 2)
+              and 1 <= len(record.rounds) <= 3, "SEMANTIC_RECORD")
         for number, r in enumerate(record.rounds, 1):
             check(r.number == number and r.decision == ("PASS" if number == len(record.rounds) else "REJECT"), "ROUND_HISTORY")
         check(record.outcome == ("PREPARED_NO_CHANGE" if base == candidate else "PREPARED_CHANGE"), "RECORD_OUTCOME")
@@ -194,9 +200,15 @@ def derive_gold_events(record, base, candidate):
             merged, reason, tuple(sorted({o.rationale for o in origins}))))
 
     if base == candidate:
-        add(Event.NO_CHANGE_RECORDED, {i for o in record.operations for i in o.affected_knowledge_ids},
+        represented = (None if record.coverage is None else tuple(
+            row for row in record.coverage.dispositions if row.status == "ALREADY_REPRESENTED"))
+        represented_ids = set() if represented is None else {ref for row in represented for ref in row.references}
+        source_items = None if represented is None else tuple(sorted(
+            {i for o in record.operations for i in o.source_item_ids} | {row.source_item_id for row in represented}))
+        add(Event.NO_CHANGE_RECORDED, {i for o in record.operations for i in o.affected_knowledge_ids} | represented_ids,
             {o.operation_id for o in record.operations},
-            reason="NO_SOURCE_KNOWLEDGE" if record.outcome == "NO_SOURCE_KNOWLEDGE" else "NO_CANONICAL_MUTATION")
+            reason="NO_SOURCE_KNOWLEDGE" if record.outcome == "NO_SOURCE_KNOWLEDGE" else "NO_CANONICAL_MUTATION",
+            source_items=source_items)
         return tuple(events)
     for o in record.operations:
         for n in o.new_placements:

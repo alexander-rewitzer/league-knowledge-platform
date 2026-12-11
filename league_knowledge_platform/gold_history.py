@@ -67,15 +67,20 @@ class GoldHistorySnapshot:
                 return record
         raise GoldHistoryError("UNKNOWN_INTEGRATION")
 
-    def find_integration(self, source_reference, *, integration_contract_version=1):
-        version(integration_contract_version)
+    def find_integration(self, source_reference, *, integration_contract_version=None):
+        # By default, replay supports both recorded contracts without upgrading
+        # legacy evidence. A caller may require one exact contract explicitly.
+        check(integration_contract_version is None or
+              type(integration_contract_version) is int and integration_contract_version in (1, 2),
+              "REPLAY_CONTRACT")
         check(type(source_reference) is GoldSourceArtifactReference, "SOURCE_REFERENCE")
         replace(source_reference)
         key = (source_reference.source_type, source_reference.source_id, source_reference.relative_path)
         for record in self.integrations:
             prior = record.source_reference
             if (prior.source_type, prior.source_id, prior.relative_path) == key:
-                if prior != source_reference or record.integration_contract_version != integration_contract_version:
+                if prior != source_reference or (integration_contract_version is not None
+                        and record.integration_contract_version != integration_contract_version):
                     raise GoldHistoryCompatibilityError("REPLAY_SOURCE_COMPATIBILITY")
                 return record
         return None

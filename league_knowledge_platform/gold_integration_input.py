@@ -169,5 +169,10 @@ class IntegrationInspection:
 
         for operation in plan.operations:
             visit(gold_operation_document(operation))
+        for row in plan.dispositions or ():
+            if row.status == "ALREADY_REPRESENTED":
+                for identity in row.references:
+                    if identity in by_unit:
+                        targets.add(by_unit[identity])
         for identity in sorted(targets - self.__documents):
             self.query("get_gold_document", document_id=identity)

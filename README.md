@@ -796,7 +796,9 @@ print(prepared.outcome, prepared.would_change_gold)
 # Inspect the proposal; this has not published any Gold or durable success.
 ```
 
-For knowledge-bearing inputs, one read-only inspection session pins snapshot X. The Agent receives all incoming item statements, evidence references and source conflicts, the seven governance rules, relevant observed Gold, and a bounded read-only inspection interface. It can request more context through existing inspection methods; it never receives the whole corpus automatically. New declaration aliases are resolved into application-owned stable IDs. The complete transient plan retains the exact source reference/hash and X, complete desired unit states and affected document layouts. Source-item accounting is derived from operation references; no incoming item may disappear.
+For knowledge-bearing inputs, one read-only inspection session pins snapshot X. The Agent receives all incoming item statements, evidence references and source conflicts, the seven governance rules, relevant observed Gold, and a bounded read-only inspection interface. It can request more context through existing inspection methods. Application code assigns canonical IDs and builds placements from explicit new-container declarations and destination references. The transient plan binds the complete candidate and item dispositions to the exact source artifact and X.
+
+Each incoming item is integrated, already represented, redundant with represented content, or explicitly omitted with an item-specific reason. A nonempty source must genuinely represent at least one item to succeed. Complete accountability allows partial Gold coverage without a minimum percentage. An all-omitted source fails explicitly with `NO_REPRESENTED_SOURCE_ITEMS`.
 
 The Agent declares semantic source-item associations. Application code constructs canonical provenance from those associations and the operation's required preserved support. Additional incoming support and explicitly selected inspected support remain available. New conflict claims declare their own contributing items, while NO_CHANGE adds provenance only for explicitly associated targets. These references still pass the existing governance and semantic Validator checks.
 
@@ -808,7 +810,7 @@ After PASS, pure deterministic application constructs and validates the complete
 
 Central non-secret defaults allow 24 inspection calls and 2 MiB of cumulative serialized observations per operation; the Agent's observations and derived support catalog must also fit that inspection budget. Up to 8 Agent exchanges per round, 32768/16384 Agent/Validator output tokens, 10/120-second connect/read timeouts and 4 MiB responses apply. Capacity exhaustion is explicit; source and Gold content are not silently truncated. Use `IntegrationConfig` and `DeepSeekIntegrationConfig` for technical overrides. Provider sessions disable HTTP retries and use versioned prompts; automated tests use fake roles and synthetic HTTP only.
 
-Plan-level provenance-preservation failures carry bounded `diagnostics` with the rejecting operation index/type, hashed identities and missing-reference hashes/counts. Preparation and durable-integration error wrappers retain these diagnostics with their phase and completed rounds. Diagnostics contain no knowledge content or raw provider response and do not trigger automatic retries.
+Agent failures distinguish malformed JSON, incomplete replies or dispositions, invalid proposal shape or references, reported truncation and the response byte limit. Sanitized diagnostics identify the rejecting stage and operation index where available. Plan-level provenance failures retain hashed identities and bounded missing-reference counts. The preparation and durable integration APIs preserve the failure code, phase and completed rounds.
 
 The [durable commit layer](#durable-gold-integration) checks successful replay before preparation, verifies source/history consistency and confirms exact current base X immediately before committing. Stale results require fresh inspection/preparation, not repair or silent rebase. Component availability does not establish end-to-end Core Pipeline acceptance. See the [preparation boundary decision](docs/adr/016-gold-integration-preparation.md).
 
@@ -835,6 +837,8 @@ events = history.query_events(integration_id=result.integration.integration_id)
 ```
 
 The first invocation may make semantic provider calls. A compatible recorded success is returned before preparation, with the original ID/events and zero Agent/Validator calls, writes or duplicate provenance. Exact source identity, locator, hash and compatible contract must match; malformed upstream state or inconsistent Gold/history fails instead of silently reintegrating. Later valid audited Gold evolution does not invalidate an earlier success.
+
+New best-effort history records include a coverage receipt with item dispositions, actual integrated references, omission reasons and counts. Ratios use exact counts and are unavailable for empty input. The receipt is published atomically with Gold and history and revalidated on load. Compatible replay returns the same receipt. Legacy records retain their original format and have no inferred coverage receipt.
 
 `commit_prepared_integration(prepared, gold_config=config)` alternatively consumes the original validated in-memory result. It rechecks canonical source compatibility and the exact base X under the local publication guard immediately before committing. `STALE_PREPARED_INTEGRATION` requires fresh inspection/preparation; there is no repair or rebase. Source configurations accepted by preparation can also be passed to these APIs. No provider call occurs inside the commit guard.
 

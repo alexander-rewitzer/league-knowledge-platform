@@ -7,9 +7,11 @@ from .gold_application import (IntegrationEffects, apply_integration_plan, valid
 from .gold_document_models import GoldConfig
 from .gold_models import GoldContractError
 from .gold_documents import validate_gold_snapshot
+from .gold_coverage import validate_coverage_effects
 from .source_audit_models import SourceAuditError
 from .gold_integration_input import IntegrationInspection, load_integration_source
 from .gold_integration_models import (
+    INTEGRATION_SCHEMA_VERSION,
     IntegrationAgentRequest, IntegrationConfig, IntegrationError, IntegrationEvaluation,
     IntegrationOperationalError, IntegrationRound, IntegrationValidationFailed,
     IntegrationValidatorRequest, PreparedIntegrationResult, require,
@@ -54,7 +56,8 @@ def validate_prepared_integration(result):
         require(bool(result.source_item_ids) and 1 <= len(result.rounds) <= 3, "RESULT_ROUNDS")
         for n, record in enumerate(result.rounds, 1):
             require(record.number == n and record.plan.source_reference == result.source_reference
-                    and record.plan.base_reference == result.base_reference, "RESULT_ROUND_CONTEXT")
+                    and record.plan.base_reference == result.base_reference
+                    and record.plan.schema_version == result.schema_version, "RESULT_ROUND_CONTEXT")
             require(record.evaluation.decision == ("PASS" if n == len(result.rounds) else "REJECT"), "RESULT_DECISION")
             validate_integration_plan(record.plan, base=result.base_snapshot,
                 source_reference=result.source_reference, source_item_ids=frozenset(result.source_item_ids),
@@ -68,6 +71,11 @@ def validate_prepared_integration(result):
         require(result.outcome == ("PREPARED_NO_CHANGE" if candidate == result.base_snapshot else "PREPARED_CHANGE"), "OUTCOME")
     require(result.candidate_snapshot == candidate and result.candidate_sha256 == logical_gold_hash(candidate), "CANDIDATE_HASH")
     require(result.effects == integration_effects(result.base_snapshot, candidate, result.plan, result.source_item_ids), "EFFECTS")
+    if result.schema_version == 2:
+        from .gold_events import operation_audits
+        before = {unit.knowledge_id: unit for unit in validate_gold_snapshot(result.base_snapshot).units}
+        validate_coverage_effects(result.coverage, result.source_item_ids, result.source_reference,
+                                  before, result.effects, operation_audits(result), require)
     return result
 
 
@@ -121,7 +129,8 @@ def prepare_gold_integration(video_id, *, agent=None, validator=None, gold_confi
         phase = "RESULT"
         outcome = ("NO_SOURCE_KNOWLEDGE" if not source.item_ids else
                    "PREPARED_NO_CHANGE" if candidate == base else "PREPARED_CHANGE")
-        result = PreparedIntegrationResult(1, 1, source.reference, tuple(sorted(source.item_ids)), reference,
+        version = plan.schema_version if plan is not None else INTEGRATION_SCHEMA_VERSION
+        result = PreparedIntegrationResult(version, version, source.reference, tuple(sorted(source.item_ids)), reference,
             base, candidate, plan, tuple(rounds), outcome,
             integration_effects(base, candidate, plan, source.item_ids), logical_gold_hash(base),
             logical_gold_hash(candidate), context)

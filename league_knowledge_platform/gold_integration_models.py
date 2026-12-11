@@ -10,14 +10,15 @@ from .gold_document_models import GoldDocumentLayout, GoldSnapshot
 from .gold_governance_models import GoldIntegrationOperation, GoldOperationKind
 from .gold_models import GoldContractError, GoldSourceArtifactReference, _text
 from .gold_store import GoldSnapshotReference
+from .gold_coverage import GoldItemDisposition, coverage_links, coverage_receipt
 from .selection_models import SemanticCallMetadata
 
 if TYPE_CHECKING:
     from .gold_application import IntegrationEffects
     from .gold_integration_input import IntegrationSource, IntegrationInspection
 
-INTEGRATION_SCHEMA_VERSION = 1
-INTEGRATION_CONTRACT_VERSION = 1
+INTEGRATION_SCHEMA_VERSION = 2
+INTEGRATION_CONTRACT_VERSION = 2
 
 
 @dataclass(frozen=True, slots=True)
@@ -49,8 +50,22 @@ class ProvenanceDiagnostic:
             raise GoldContractError("DIAGNOSTICS")
 
 
+@dataclass(frozen=True, slots=True)
+class AgentOutputDiagnostic:
+    stage: str
+    operation_index: int | None = None
+
+    def __post_init__(self):
+        if (type(self.stage) is not str or self.stage not in
+                {"RESPONSE", "PROPOSAL", "OPERATION", "PLACEMENT", "DISPOSITIONS", "QUERY"}
+                or (self.operation_index is not None and
+                    (type(self.operation_index) is not int or self.operation_index < 1))):
+            raise GoldContractError("DIAGNOSTICS")
+
+
 def validated_diagnostics(values):
-    if type(values) is not tuple or len(values) > 1 or any(type(v) is not ProvenanceDiagnostic for v in values):
+    if type(values) is not tuple or len(values) > 1 or any(
+            type(v) not in (ProvenanceDiagnostic, AgentOutputDiagnostic) for v in values):
         return ()
     try:
         for value in values:
@@ -162,18 +177,23 @@ class IntegrationPlan:
     operations: tuple[GoldIntegrationOperation, ...] = field(repr=False)
     proposed_layout: tuple[GoldDocumentLayout, ...] = field(repr=False)
     metadata: SemanticCallMetadata
+    dispositions: tuple[GoldItemDisposition, ...] | None = field(default=None, repr=False)
 
     def __post_init__(self):
-        require(all(type(v) is int and v == 1 for v in
-                    (self.schema_version, self.integration_contract_version)), "PLAN_VERSION")
+        require(type(self.schema_version) is int and type(self.integration_contract_version) is int
+                and self.schema_version == self.integration_contract_version
+                and self.schema_version in (1, 2), "PLAN_VERSION")
         for value, kind in ((self.source_reference, GoldSourceArtifactReference),
                             (self.base_reference, GoldSnapshotReference), (self.metadata, SemanticCallMetadata)):
             require(type(value) is kind, "PLAN_CONTEXT")
             replace(value)
         members(self.operations, GoldIntegrationOperation)
         members(self.proposed_layout, GoldDocumentLayout)
-        require(bool(self.operations) and len({o.operation_id for o in self.operations}) == len(self.operations),
+        require((bool(self.operations) or self.schema_version == 2)
+                and len({o.operation_id for o in self.operations}) == len(self.operations),
                 "OPERATIONS")
+        require((self.schema_version == 1 and self.dispositions is None)
+                or (self.schema_version == 2 and type(self.dispositions) is tuple), "DISPOSITIONS")
         require(len({d.document_id for d in self.proposed_layout}) == len(self.proposed_layout), "LAYOUT")
 
 
@@ -248,8 +268,9 @@ class PreparedIntegrationResult:
     context: tuple[tuple[str, str], ...] = ()
 
     def __post_init__(self):
-        require(all(type(v) is int and v == 1 for v in
-                    (self.schema_version, self.integration_contract_version)), "RESULT_VERSION")
+        require(type(self.schema_version) is int and type(self.integration_contract_version) is int
+                and self.schema_version == self.integration_contract_version
+                and self.schema_version in (1, 2), "RESULT_VERSION")
         for value, kind in ((self.source_reference, GoldSourceArtifactReference),
                             (self.base_reference, GoldSnapshotReference), (self.base_snapshot, GoldSnapshot),
                             (self.candidate_snapshot, GoldSnapshot)):
@@ -267,3 +288,12 @@ class PreparedIntegrationResult:
     @property
     def would_change_gold(self):
         return self.base_snapshot != self.candidate_snapshot
+
+    @property
+    def coverage(self):
+        if self.schema_version == 2:
+            from .gold_events import operation_audits
+            dispositions = self.plan.dispositions if self.plan is not None else ()
+            links = coverage_links(dispositions, self.source_reference, self.effects, operation_audits(self))
+            return coverage_receipt(dispositions, links)
+        return None

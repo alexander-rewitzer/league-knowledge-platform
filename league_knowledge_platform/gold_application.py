@@ -14,6 +14,7 @@ from .gold_models import GoldContractState, GoldKnowledgeUnit, GoldStatus
 from .gold_integration_models import IntegrationPlan, require
 from .gold_governance_models import GoldGovernanceError
 from .gold_integration_provenance import provenance_diagnostics
+from .gold_coverage import validate_dispositions
 
 
 def logical_gold_hash(snapshot):
@@ -58,7 +59,14 @@ def validate_integration_plan(plan, *, base, source_reference, source_item_ids, 
                    else set(p.target_knowledge_ids) if type(p) is GoldMergePayload else set())
         require(not writers & changed, "OVERLAPPING_RESULTS")
         writers.update(changed)
-    require(covered == set(source_item_ids), "SOURCE_ITEM_COVERAGE")
+    if plan.schema_version == 1:
+        require(covered == set(source_item_ids), "SOURCE_ITEM_COVERAGE")
+    else:
+        rows = validate_dispositions(plan.dispositions, source_item_ids, require)
+        require(not any(rows[item].status == "OMITTED" for item in covered), "OMITTED_CONTRIBUTOR")
+        existing_active = {unit.knowledge_id for unit in base_state.units if unit.status is GoldStatus.ACTIVE}
+        require(all(set(row.references) <= existing_active for row in rows.values()
+                    if row.status == "ALREADY_REPRESENTED"), "REPRESENTED_REFERENCE")
     layouts = {d.document_id: document_layout(d) for d in base.documents}
     layouts.update({d.document_id: d for d in plan.proposed_layout})
     # A new declaration must be placed exactly where its operation explicitly says.

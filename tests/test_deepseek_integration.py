@@ -15,6 +15,12 @@ from gold_integration_fixtures import BASE, META, source, plan, evaluation
 from test_gold_inspection import inspection_snapshot
 from test_gold_governance_models import SUPPORT
 from selection_http_fixtures import SelectionHTTPAdapter, envelope, requests
+from league_knowledge_platform import DeepSeekIntegrationAgent as CurrentAgent
+
+
+class DeepSeekIntegrationAgent(CurrentAgent):
+    """Keep the original v4 boundary regressions executable."""
+    _proposal_version = 1
 
 
 def proposal():

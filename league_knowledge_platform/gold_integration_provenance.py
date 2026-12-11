@@ -14,9 +14,10 @@ def _fields(value, expected):
 
 
 def association_ids(values, allowed, *, nonempty=False):
-    require(type(values) is list and all(type(value) is str for value in values), "SOURCE_ITEMS")
-    require((not nonempty or bool(values)) and len(set(values)) == len(values)
-            and set(values) <= allowed, "SOURCE_ITEMS")
+    require(type(values) is list and all(type(value) is str for value in values), "ASSOCIATION_SHAPE")
+    require(not nonempty or bool(values), "EMPTY_ASSOCIATION")
+    require(len(set(values)) == len(values), "DUPLICATE_ASSOCIATION")
+    require(set(values) <= allowed, "UNKNOWN_ASSOCIATION")
     return values
 
 
@@ -34,7 +35,7 @@ def support_catalog(observed_provenance):
     return result
 
 
-def construct_provenance(kind, payload, source, contributors, base_units, supports):
+def construct_provenance(kind, payload, source, contributors, base_units, supports, *, compact=False):
     """Project associations once; the existing canonical governance still validates them."""
     require(type(payload) is dict, "FIELDS")
     canonical_fields = {field.name for field in fields(GoldKnowledgeUnit)} - {"provenance"}
@@ -44,7 +45,11 @@ def construct_provenance(kind, payload, source, contributors, base_units, suppor
         return {GoldProvenance(source.reference, identity) for identity in identities}
 
     def resulting_unit(value, required):
-        _fields(value, unit_fields)
+        if compact:
+            _fields(value, unit_fields - {"status", "merged_into"})
+            value = {**value, "status": "ACTIVE", "merged_into": None}
+        else:
+            _fields(value, unit_fields)
         extra = association_ids(value["additional_source_item_ids"], source.item_ids)
         selected = association_ids(value["existing_support_refs"], supports.keys())
         provenance = required | incoming(extra) | {supports[key] for key in selected}

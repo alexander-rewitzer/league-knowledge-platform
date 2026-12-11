@@ -10,15 +10,17 @@ from .gold_governance import GOLD_GOVERNANCE_RULES
 from . import gold_governance_models as governance
 from .gold_inspection import _request_identity
 from .gold_inspection_models import GoldInspectionNotFoundError, GoldInspectionRequestError
+from .gold_models import GoldContractError
 from .gold_integration_codec import (array, keys, plan_document, proposal_to_plan,
                                      evaluation_document, decode_integration_evaluation)
 from .gold_integration_input import json_value, projected_gold_references
 from .gold_integration_provenance import support_catalog
 from .gold_integration_models import (IntegrationAgentRequest, IntegrationValidatorRequest,
-                                      IntegrationOperationalError, require)
+                                      AgentOutputDiagnostic, IntegrationOperationalError, require)
 from .gold_integration_prompts import (
     INTEGRATION_AGENT_SYSTEM_PROMPT, INTEGRATION_AGENT_PROMPT_VERSION,
     INTEGRATION_VALIDATOR_SYSTEM_PROMPT, INTEGRATION_VALIDATOR_PROMPT_VERSION,
+    BEST_EFFORT_AGENT_PROMPT, BEST_EFFORT_VALIDATOR_PROMPT,
 )
 from .selection_models import SemanticCallMetadata
 
@@ -48,15 +50,16 @@ def _rules():
 _QUERY_ID_PREFIXES = {"document_id": "gdoc", "topic_id": "topic", "knowledge_id": "gku"}
 
 
-def _contracts():
+def _contracts(*, compact=False):
     names = ("GoldNoChangePayload", "GoldCreatePayload", "GoldEnrichPayload", "GoldRewritePayload",
              "GoldMergePayload", "GoldLinkPayload", "GoldFlagConflictPayload", "GoldNewUnitIntent",
              "GoldPlacementIntent", "GoldProvenanceAddition", "GoldRelationIntent")
     filters = {name: "null or routing key matching [a-z0-9][a-z0-9_-]{0,79}"
                for name in ("entity_namespace", "entity_key", "domain_key")}
     filters["document_id"] = "null or observed document_id"
-    return {**{n: {f.name: str(f.type) for f in fields(getattr(governance, n))} for n in names},
-            "GoldKnowledgeUnit": "knowledge_id,content,additional_source_item_ids[],existing_support_refs[],status ACTIVE|MERGED,relations[],merged_into null|ID",
+    contracts = {**{n: {f.name: str(f.type) for f in fields(getattr(governance, n))} for n in names},
+            "GoldKnowledgeUnit": ("knowledge_id,content,additional_source_item_ids[],existing_support_refs[],relations[]"
+                if compact else "knowledge_id,content,additional_source_item_ids[],existing_support_refs[],status ACTIVE|MERGED,relations[],merged_into null|ID"),
             "GoldProvenanceAddition": {"knowledge_id": "observed target ID", "source_item_id": "operation contributor ID"},
             "new_claims_element": "unit,placement,source_item_ids (nonempty subset of operation contributors)",
             "existing_support_refs": "exact keys from available_supports; select only semantically applicable support",
@@ -73,9 +76,21 @@ def _contracts():
                     "topic_id": "observed topic_id from the same document_id"}},
                 "get_gold_provenance": {"required": {"knowledge_id": "observed knowledge_id"}},
                 "inspect_gold_structure": {"required": {}, "optional": filters}}}
+    if compact:
+        contracts.update({
+            "GoldPlacementIntent": {"document_id": "observed ID or declared alias",
+                                    "topic_id": "observed document/topic pair or declared alias"},
+            "GoldNewUnitIntent": {"unit": "GoldKnowledgeUnit", "placement": "GoldPlacementIntent"},
+            "GoldFlagConflictPayload": {"claim_knowledge_ids": "ID[]", "new_claims": "new_claims_element[]",
+                                        "contradictions": "GoldRelationIntent[]",
+                                        "provenance_additions": "GoldProvenanceAddition[]",
+                                        "conflict_reason": "string"},
+        })
+    return contracts
 
 
 class _IntegrationJSONAdapter:
+    _detailed_output_errors = False
     def __init__(self, *, config=None, api_key=None, http_adapter=None):
         require(config is None or type(config) is DeepSeekIntegrationConfig, "CONFIGURATION")
         self.config, self._api_key, self._http_adapter = config, api_key, http_adapter
@@ -123,11 +138,16 @@ class _IntegrationJSONAdapter:
                 {"role": "user", "content": encoded}], "temperature": 0, "thinking": {"type": "disabled"},
                 "response_format": {"type": "json_object"}, "max_tokens": limit, "stream": False}
         try:
+            def read_error(code, retryable):
+                if self._detailed_output_errors and code == "INVALID_OUTPUT":
+                    code = "RESPONSE_SIZE_LIMIT"
+                return self._error(code, retryable)
+
             value, reported = transport.complete_json(self._session, defaults.SELECTION_API_BASE + "/chat/completions",
                 body, self._api_key, (self.config.connect_timeout_seconds, self.config.read_timeout_seconds),
-                read=lambda r: transport.read_bounded(r, self.config.max_response_bytes, self._error),
+                read=lambda r: transport.read_bounded(r, self.config.max_response_bytes, read_error),
                 on_http_failure=lambda status, content: transport.http_failure(status, content, self._error),
-                error=self._error, length_kind="OUTPUT_TRUNCATED")
+                error=self._error, length_kind="OUTPUT_TRUNCATED", detailed_errors=self._detailed_output_errors)
             return value, SemanticCallMetadata("deepseek", self.config.model, reported, version)
         except IntegrationOperationalError:
             raise
@@ -136,10 +156,16 @@ class _IntegrationJSONAdapter:
         except self._requests.exceptions.RequestException:
             raise self._error("NETWORK") from None
         except (ValueError, TypeError, KeyError, AttributeError, UnicodeError, RecursionError):
-            raise self._error("INVALID_OUTPUT") from None
+            raise self._error("INVALID_RESPONSE_ENVELOPE" if self._detailed_output_errors else "INVALID_OUTPUT") from None
 
 
 class DeepSeekIntegrationAgent(_IntegrationJSONAdapter):
+    _proposal_version = 2
+
+    @property
+    def _detailed_output_errors(self):
+        return self._proposal_version == 2
+
     def _inspect(self, inspection, method, arguments, query_contracts, observed_ids, observed_topics):
         require(isinstance(method, str) and method in query_contracts, "INSPECTION_METHOD")
         required = set(query_contracts[method]["required"])
@@ -168,7 +194,8 @@ class DeepSeekIntegrationAgent(_IntegrationJSONAdapter):
         require((request.previous_plan is None) == (request.feedback is None), "REFINEMENT")
         if request.feedback is not None:
             require(request.feedback.decision == "REJECT", "REFINEMENT")
-        contracts = _contracts()
+        compact = self._proposal_version == 2
+        contracts = _contracts(compact=compact)
         for _ in range(request.config.max_agent_exchanges):
             observations = [json.loads(s) for s in request.inspection.observations]
             observed_ids, observed_topics, observed_provenance = projected_gold_references(
@@ -186,12 +213,19 @@ class DeepSeekIntegrationAgent(_IntegrationJSONAdapter):
             if request.previous_plan is not None:
                 payload["refinement"] = {"previous_complete_plan": plan_document(request.previous_plan),
                                          "feedback": evaluation_document(request.feedback)}
-            document, metadata = self._complete(payload, INTEGRATION_AGENT_SYSTEM_PROMPT,
-                INTEGRATION_AGENT_PROMPT_VERSION, request.config.agent_output_limit)
+            prompt = BEST_EFFORT_AGENT_PROMPT if compact else INTEGRATION_AGENT_SYSTEM_PROMPT
+            version = "gold-preparation-agent-v5" if compact else INTEGRATION_AGENT_PROMPT_VERSION
+            try:
+                document, metadata = self._complete(payload, prompt, version, request.config.agent_output_limit)
+            except IntegrationOperationalError as error:
+                if compact:
+                    error.diagnostics = (AgentOutputDiagnostic("RESPONSE"),)
+                raise
+            stage = "PROPOSAL" if type(document) is dict and "proposal" in document else "QUERY"
             try:
                 if type(document) is dict and set(document) == {"proposal"}:
                     return proposal_to_plan(document["proposal"], request, metadata,
-                                            observed_ids, observed_topics, supports)
+                                            observed_ids, observed_topics, supports, version=self._proposal_version)
                 keys(document, "queries")
                 queries = array(document["queries"])
                 require(bool(queries), "INSPECTION_QUERY")
@@ -202,7 +236,23 @@ class DeepSeekIntegrationAgent(_IntegrationJSONAdapter):
                                   observed_ids, observed_topics)
             except IntegrationOperationalError:
                 raise
+            except GoldContractError as error:
+                if not compact:
+                    raise self._error("INVALID_OUTPUT") from None
+                code = error.code
+                if code == "MISSING_DISPOSITIONS":
+                    code = "INCOMPLETE_DISPOSITIONS"
+                elif code not in {"DUPLICATE_ASSOCIATION", "EMPTY_ASSOCIATION", "UNKNOWN_ASSOCIATION",
+                                  "IDENTITY", "UNDECLARED_ALIAS", "UNOBSERVED_GOLD_ID",
+                                  "UNOBSERVED_GOLD_TOPIC", "UNDECLARED_TOPIC", "UNUSED_CONTAINER"}:
+                    code = "INVALID_PROPOSAL_SHAPE" if stage == "PROPOSAL" else "INVALID_QUERY_SHAPE"
+                diagnostics = getattr(error, "diagnostics", ()) or (AgentOutputDiagnostic(stage),)
+                raise IntegrationOperationalError(code, phase="PROVIDER", diagnostics=diagnostics) from None
             except (ValueError, TypeError, KeyError, AttributeError, RecursionError):
+                if compact:
+                    code = "INVALID_PROPOSAL_SHAPE" if stage == "PROPOSAL" else "INVALID_QUERY_SHAPE"
+                    raise IntegrationOperationalError(code, phase="PROVIDER",
+                        diagnostics=(AgentOutputDiagnostic(stage),)) from None
                 raise self._error("INVALID_OUTPUT") from None
         raise self._error("INSPECTION_EXCHANGES_EXHAUSTED")
 
@@ -212,8 +262,9 @@ class DeepSeekIntegrationValidator(_IntegrationJSONAdapter):
         require(type(request) is IntegrationValidatorRequest, "VALIDATOR_REQUEST")
         payload = {"source": request.source.semantic_document(), "complete_plan": plan_document(request.plan),
                    "inspected_gold": [json.loads(s) for s in request.inspected_context], "governance": _rules()}
-        document, metadata = self._complete(payload, INTEGRATION_VALIDATOR_SYSTEM_PROMPT,
-            INTEGRATION_VALIDATOR_PROMPT_VERSION, request.output_limit)
+        compact = request.plan.schema_version == 2
+        document, metadata = self._complete(payload, BEST_EFFORT_VALIDATOR_PROMPT if compact else INTEGRATION_VALIDATOR_SYSTEM_PROMPT,
+            "gold-preparation-validator-v2" if compact else INTEGRATION_VALIDATOR_PROMPT_VERSION, request.output_limit)
         try:
             evaluation = decode_integration_evaluation(document, metadata)
         except (ValueError, TypeError, KeyError, AttributeError, RecursionError):
