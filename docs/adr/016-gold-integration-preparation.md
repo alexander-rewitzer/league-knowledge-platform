@@ -2,6 +2,8 @@
 
 **Status:** Accepted
 
+Best-effort coverage retains eight gates and complete source-item accountability. The application assembles the detached candidate and checks structural disposition/effect consistency before calling the Validator. All eight PASS verdicts are still required for a successful preparation. The original decision below describes the pre-coverage validation order.
+
 ## Context
 
 Semantic integration requires model judgments and corrective feedback. Canonical Gold publication and successful audit history require a separate durable boundary. Publishing a semantic candidate alone would leave no reliable evidence for replay or successful no-mutation integrations.

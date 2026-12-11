@@ -1,35 +1,22 @@
 """Provider v5, complete disposition accounting and durable mixed-version replay."""
 
 from copy import deepcopy
-from dataclasses import replace
+from dataclasses import asdict, replace
+from hashlib import sha256
+import json
 from pathlib import Path
 import tempfile
 import unittest
 from unittest.mock import patch
 
 import league_knowledge_platform as core
-from league_knowledge_platform.gold_history_codec import decode_integration_record, document
-from league_knowledge_platform.gold_history import history_path
+from league_knowledge_platform.gold_history_codec import decode_integration_record, document, encode_history
+from league_knowledge_platform.gold_history import coordinated_selector, history_path
+from league_knowledge_platform.gold_integration_input import IntegrationInspection, json_value
 from league_knowledge_platform.gold_integration_codec import evaluation_document
 from gold_integration_fixtures import BASE, FakeValidator, evaluation, source
 from selection_http_fixtures import SelectionHTTPAdapter, envelope, requests
-from test_deepseek_integration import create_draft, request_payload, structure_query
-
-
-def compact_create(incoming, groups, dispositions):
-    draft = create_draft(incoming, groups)["proposal"]
-    containers = draft.pop("layouts")
-    for container in containers:
-        for topic in container["topics"]:
-            del topic["position"], topic["units"]
-    for operation in draft["operations"]:
-        intent = operation["payload"]["new_unit"]
-        del intent["unit"]["status"], intent["unit"]["merged_into"], intent["placement"]["position"]
-    return {"proposal": {**draft, "containers": containers, "dispositions": dispositions}}
-
-
-def dispositions(*, integrated=(), represented=(), redundant=(), omitted=()):
-    return {name: list(entries) for name, entries in locals().items()}
+from test_deepseek_integration import compact_create, create_draft, dispositions, request_payload, structure_query
 
 
 def omit(item):
@@ -49,6 +36,13 @@ class BestEffortTests(unittest.TestCase):
         self.gold = core.GoldConfig(Path(scratch.name) / "gold")
         core.initialize_gold_integration_store(self.gold)
         self.item, self.other, self.third, self.last = (f"source-item-{n:06}" for n in range(1, 5))
+
+    def seed(self, snapshot):
+        self.gold = core.GoldConfig(self.gold.root.parent / "seeded")
+        ref = core.initialize_gold_store(self.gold)
+        core.publish_gold_snapshot(core.stage_gold_snapshot(snapshot, config=self.gold, base=ref),
+                                   config=self.gold, expected_base=ref)
+        core.enable_gold_integration_history(self.gold)
 
     def run_draft(self, incoming, draft, *, validator=None, prefix=(), commit=True, response=None):
         http = SelectionHTTPAdapter([*prefix, (200, response if response is not None else envelope(draft))])
@@ -139,9 +133,11 @@ class BestEffortTests(unittest.TestCase):
             cases.append((compact_create(incoming, [[self.item]], ledger), code))
         before = core.load_gold_history(self.gold)
         for draft, code in cases:
+            jury = FakeValidator([evaluation("OPERATION_APPROPRIATENESS")])
             with self.subTest(code=code), self.assertRaises(core.GoldHistoryError) as caught:
-                self.run_draft(incoming, draft)
+                self.run_draft(incoming, draft, validator=jury)
             self.assertEqual(caught.exception.code, code)
+            self.assertEqual((jury.calls, caught.exception.rounds), ([], ()))
             self.assertEqual(core.load_gold_history(self.gold), before)
 
     def test_diagnostics_distinguish_malformed_incomplete_limits_and_shape(self):
@@ -150,7 +146,7 @@ class BestEffortTests(unittest.TestCase):
         malformed["choices"][0]["message"]["content"] = "{"
         blank = deepcopy(malformed)
         blank["choices"][0]["message"]["content"] = ""
-        for response, code in ((malformed, "MALFORMED_JSON"), (blank, "INCOMPLETE_RESPONSE"),
+        for response, code in ((b"{", "MALFORMED_RESPONSE_JSON"), (malformed, "MALFORMED_JSON"), (blank, "INCOMPLETE_RESPONSE"),
                                (envelope({}, finish="length"), "OUTPUT_TRUNCATED"),
                                (envelope({"proposal": {"operations": []}}), "INVALID_PROPOSAL_SHAPE")):
             with self.subTest(code=code), self.assertRaises(core.GoldHistoryError) as caught:
@@ -196,16 +192,45 @@ class BestEffortTests(unittest.TestCase):
         with patch("league_knowledge_platform.gold_integration.load_integration_source", return_value=incoming), \
                 patch("league_knowledge_platform.gold_commit.load_integration_source", return_value=incoming), \
                 LegacyAgent(api_key="fixture", http_adapter=http) as agent:
-            old = core.integrate_source_knowledge("B", agent=agent, validator=FakeValidator(), gold_config=self.gold)
-            self.assertEqual(old.integration.schema_version, 1)
-            self.assertNotIn("coverage", document(old.integration))
-            self.assertEqual(core.integrate_source_knowledge("B", gold_config=self.gold).integration, old.integration)
-        old_node = history_path(self.gold, old.history_reference.commit_id)
+            with self.assertRaises(core.GoldHistoryError) as caught:
+                core.integrate_source_knowledge("B", agent=agent, validator=FakeValidator(), gold_config=self.gold)
+            self.assertEqual(caught.exception.code, "PREPARATION_CONTRACT_VERSION")
+            self.assertEqual(core.load_gold_history(self.gold).integrations, ())
+
+        draft = compact_create(incoming, [[self.item]], dispositions(integrated=[self.item]))
+        prepared, _, _ = self.run_draft(incoming, draft, commit=False)
+        old_plan = replace(prepared.plan, schema_version=1, integration_contract_version=1, dispositions=None)
+        old_result = replace(prepared, schema_version=1, integration_contract_version=1, plan=old_plan,
+                             rounds=(replace(prepared.rounds[0], plan=old_plan),))
+        with patch("league_knowledge_platform.gold_commit.load_integration_source", return_value=incoming):
+            with self.assertRaises(core.GoldHistoryError) as caught:
+                core.commit_prepared_integration(old_result, gold_config=self.gold)
+        self.assertEqual(caught.exception.code, "PREPARATION_CONTRACT_VERSION")
+        self.assertEqual(core.load_gold_history(self.gold).integrations, ())
+
+        original, _, _ = self.run_draft(incoming, draft)
+        old_node = history_path(self.gold, original.history_reference.commit_id)
+        node = json.loads(old_node.read_bytes())
+        old_document = node["integration"]
+        del old_document["coverage"]
+        for field in ("schema_version", "integration_contract_version",
+                      "preparation_schema_version", "preparation_contract_version"):
+            old_document[field] = 1
+        legacy = decode_integration_record(old_document)
+        legacy_bytes = encode_history(node)
+        old_node.write_bytes(legacy_bytes)
+        ref = core.GoldHistoryReference(original.history_reference.commit_id, sha256(legacy_bytes).hexdigest())
+        (self.gold.root / "CURRENT.json").write_bytes(encode_history(coordinated_selector(original.gold_reference, ref)))
+        with patch("league_knowledge_platform.gold_commit.load_integration_source", return_value=incoming):
+            replay = core.integrate_source_knowledge("B", gold_config=self.gold)
+            self.assertTrue(replay.reused)
+            self.assertEqual(replay.integration, legacy)
+            self.assertIsNone(replay.integration.coverage)
         original_bytes = old_node.read_bytes()
         second = replace(incoming, reference=reference("C"))
         draft = compact_create(second, [[self.item]], dispositions(integrated=[self.item]))
         new, _, _ = self.run_draft(second, draft)
-        self.assertEqual(core.load_gold_history(self.gold).integrations, (old.integration, new.integration))
+        self.assertEqual(core.load_gold_history(self.gold).integrations, (legacy, new.integration))
         self.assertEqual(old_node.read_bytes(), original_bytes)
         # A separate store runs the new empty-result path with no supplied role.
         from test_gold_commit import SourceValidator, validator_evaluation, workspace
@@ -253,3 +278,79 @@ class BestEffortTests(unittest.TestCase):
         self.assertEqual(caught.exception.code, "INTEGRATION_VALIDATION_FAILED")
         self.assertEqual(len(judge.calls), 3)
         self.assertEqual(core.load_gold_history(self.gold), before)
+
+    def test_existing_exact_support_qualifies_for_real_content_change(self):
+        incoming = source(self.item)
+        document, = BASE.documents
+        old, other = document.units
+        old = replace(old, provenance=(*old.provenance, core.GoldProvenance(incoming.reference, self.item)))
+        self.seed(core.GoldSnapshot((replace(document, units=(old, other)),)))
+        draft = empty_draft(dispositions(integrated=[self.item]))
+        draft["proposal"]["operations"] = [{"kind": "ENRICH", "source_item_ids": [self.item],
+            "rationale": "Add the supported reset condition.", "payload": {
+                "target_knowledge_id": old.knowledge_id, "resulting_unit": {
+                    "knowledge_id": old.knowledge_id, "content": old.content + " Preserve conditions about reset timing.",
+                    "relations": [], "additional_source_item_ids": [], "existing_support_refs": []}}}]
+        result, _, _ = self.run_draft(incoming, draft, prefix=[(200, envelope(structure_query()))])
+        record = result.integration
+        self.assertEqual(record.coverage.integrated_links, ((self.item, "op-1", old.knowledge_id),))
+        self.assertEqual(tuple(event.event_type.value for event in record.events), ("KNOWLEDGE_ENRICHED",))
+        self.assertEqual(core.load_gold_history(self.gold).integrations, (record,))
+
+    def test_v5_optional_observed_support_and_claim_specific_support(self):
+        self.seed(BASE)
+        incoming = source(self.item, self.other)
+        base_doc, = BASE.documents
+        target = base_doc.units[0]
+        support = target.provenance[0]
+        key = "support-" + sha256(json_value(asdict(support)).encode()).hexdigest()
+        draft = compact_create(incoming, [[self.item], [self.other]],
+                               dispositions(integrated=[self.item, self.other]))
+        claims = []
+        aliases = []
+        for operation, item in zip(draft["proposal"]["operations"], (self.item, self.other)):
+            claim = operation["payload"]["new_unit"]
+            claim["source_item_ids"] = [item]
+            alias = claim["unit"]["knowledge_id"]
+            aliases.append(alias)
+            claims.append(claim)
+        claims[0]["unit"]["existing_support_refs"] = [key]
+        draft["proposal"]["operations"] = [{"kind": "FLAG_CONFLICT", "source_item_ids": [self.item, self.other],
+            "rationale": "Preserve the incompatible fixture claims.", "payload": {
+                "claim_knowledge_ids": [target.knowledge_id, *aliases],
+                "new_claims": claims, "provenance_additions": [],
+                "conflict_reason": "These claims conflict under the same fixture conditions.",
+                "contradictions": [{"source_knowledge_id": alias,
+                    "relation": {"kind": "contradicts", "target_knowledge_id": target.knowledge_id}} for alias in aliases]}}]
+        seed_query = (200, envelope(structure_query()))
+        http = SelectionHTTPAdapter([seed_query, (200, envelope(draft))])
+        config = core.IntegrationConfig()
+        request = core.IntegrationAgentRequest(incoming, IntegrationInspection(self.gold, config), config)
+        with core.DeepSeekIntegrationAgent(api_key="fixture", http_adapter=http) as agent:
+            with self.assertRaises(core.IntegrationOperationalError) as caught:
+                agent.propose(request)
+        self.assertEqual(caught.exception.code, "UNKNOWN_ASSOCIATION")
+        provenance_query = {"queries": [{"method": "get_gold_provenance",
+                                         "arguments": {"knowledge_id": target.knowledge_id}}]}
+        result, _, _ = self.run_draft(incoming, draft, prefix=[seed_query, (200, envelope(provenance_query))])
+        links = result.integration.coverage.integrated_links
+        self.assertCountEqual([row[0] for row in links], [self.item, self.other])
+        self.assertEqual(len({row[2] for row in links}), 2)
+        self.assertEqual(core.load_gold_history(self.gold).integrations, (result.integration,))
+
+    def test_v5_observed_topic_id_cannot_be_used_in_the_wrong_document(self):
+        from test_gold_inspection import inspection_snapshot
+        snapshot = inspection_snapshot()
+        self.seed(snapshot)
+        first, *_, last = snapshot.documents
+        other_topics = {topic.topic_id for topic in last.topics}
+        topic = next(topic for topic in first.topics if topic.topic_id not in other_topics)
+        incoming = source(self.item)
+        draft = compact_create(incoming, [[self.item]], dispositions(integrated=[self.item]))
+        draft["proposal"]["containers"] = []
+        operation = draft["proposal"]["operations"][0]
+        operation["payload"]["new_unit"]["placement"] = {
+            "document_id": last.document_id, "topic_id": topic.topic_id}
+        with self.assertRaises(core.GoldHistoryError) as caught:
+            self.run_draft(incoming, draft, prefix=[(200, envelope(structure_query()))])
+        self.assertEqual((caught.exception.code, caught.exception.phase), ("UNOBSERVED_GOLD_TOPIC", "AGENT"))

@@ -157,7 +157,7 @@ class StructuralDeltaTests(unittest.TestCase):
             validate_prepared_integration(result)
         self.assertEqual(caught.exception.code, "UNACCOUNTED_CANONICAL_DELTA")
 
-    def test_semantic_pass_cannot_return_unaccounted_prepared_result_or_publish(self):
+    def test_unaccounted_structure_aborts_before_semantic_validation(self):
         with tempfile.TemporaryDirectory() as directory:
             gold = GoldConfig(Path(directory)/"gold")
             base = initialize_gold_store(gold)
@@ -166,11 +166,13 @@ class StructuralDeltaTests(unittest.TestCase):
             def bad(request):
                 return replace(plan(base_reference=request.inspection.reference),
                                proposed_layout=(replace(layout(), title="Forbidden"),))
+            validator = FakeValidator()
             with patch("league_knowledge_platform.gold_integration.load_integration_source",return_value=source()):
                 with self.assertRaises(IntegrationOperationalError) as caught:
-                    prepare_gold_integration("B", agent=FakeAgent([bad]), validator=FakeValidator(), gold_config=gold)
+                    prepare_gold_integration("B", agent=FakeAgent([bad]), validator=validator, gold_config=gold)
             self.assertEqual(caught.exception.code, "UNACCOUNTED_CANONICAL_DELTA")
             self.assertEqual(caught.exception.phase, "APPLICATION")
-            self.assertEqual(len(caught.exception.rounds), 1)
+            self.assertEqual(caught.exception.rounds, ())
+            self.assertEqual(validator.calls, [])
             self.assertEqual(load_gold_snapshot(gold).snapshot, BASE)
             self.assertEqual(before,{p: p.read_bytes() for p in gold.root.rglob("*") if p.is_file()})

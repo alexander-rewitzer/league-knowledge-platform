@@ -100,11 +100,12 @@ def coverage_receipt(dispositions, integrated_links=()):
 
 def coverage_links(dispositions, source_reference, effects, operations):
     integrated = {row.source_item_id for row in dispositions if row.status == "INTEGRATED"}
-    actual_support = {(a.knowledge_id, a.provenance.source_item_id) for a in effects.provenance_additions
-                      if a.provenance.source_knowledge_artifact == source_reference}
-    content_changes = {change.knowledge_id for change in effects.units
-                       if change.after.status is GoldStatus.ACTIVE
-                       and (change.before is None or change.before.content != change.after.content)}
+    content_support = {
+        change.knowledge_id: {ref.source_item_id for ref in change.after.provenance
+                              if ref.source_knowledge_artifact == source_reference}
+        for change in effects.units if change.after.status is GoldStatus.ACTIVE
+        and (change.before is None or change.before.content != change.after.content)
+    }
     links = set()
     for operation in operations:
         kind = operation.kind.value
@@ -116,12 +117,13 @@ def coverage_links(dispositions, source_reference, effects, operations):
             targets = {operation.survivor_id}
         else:
             targets = set(operation.affected_knowledge_ids)
-        for addition in operation.support:
-            item = addition.provenance.source_item_id
-            target = addition.knowledge_id
-            if (item in integrated and target in targets and target in content_changes
-                    and addition.provenance.source_knowledge_artifact == source_reference
-                    and (target, item) in actual_support):
+        for target in targets & content_support.keys():
+            additional = {addition.provenance.source_item_id for addition in operation.support
+                          if addition.knowledge_id == target
+                          and addition.provenance.source_knowledge_artifact == source_reference}
+            newly_created = kind in {"CREATE", "FLAG_CONFLICT"}
+            attributed = additional if newly_created else set(operation.source_item_ids) | additional
+            for item in integrated & attributed & content_support[target]:
                 links.add((item, operation.operation_id, target))
     return tuple(sorted(links))
 

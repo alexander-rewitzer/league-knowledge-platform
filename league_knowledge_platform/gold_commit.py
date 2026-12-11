@@ -12,7 +12,7 @@ from .gold_store import (
 )
 from .gold_integration import prepare_gold_integration, validate_prepared_integration
 from .gold_integration_input import load_integration_source
-from .gold_integration_models import IntegrationConfig
+from .gold_integration_models import INTEGRATION_SCHEMA_VERSION, IntegrationConfig
 from .gold_history import (
     history_errors, load_gold_history, read_selected_history, history_node, history_path, coordinated_selector,
 )
@@ -52,6 +52,7 @@ def commit_prepared_integration(result, *, gold_config=GoldConfig(), clock=None,
         prior = view.find_integration(result.source_reference)
         if prior is not None:
             return _reused(view, prior, source)
+        check(result.schema_version == INTEGRATION_SCHEMA_VERSION, "PREPARATION_CONTRACT_VERSION")
         check(view.gold_reference == result.base_reference, "STALE_PREPARED_INTEGRATION")
         target = result.base_reference
         if result.would_change_gold:

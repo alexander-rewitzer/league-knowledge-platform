@@ -57,22 +57,22 @@ def complete_json(session, url, body, api_key, timeout, *, read, on_http_failure
         content = read(response)
         if response.status_code != 200:
             on_http_failure(response.status_code, content)
-    def decode(text):
+    def decode(text, malformed_kind):
         try:
             return strict_json(text)
         except ValueError:
             if detailed_errors:
-                raise error("MALFORMED_JSON", False) from None
+                raise error(malformed_kind, False) from None
             raise
 
     def incomplete():
         raise error("INCOMPLETE_RESPONSE" if detailed_errors else "INVALID_OUTPUT", True)
 
     try:
-        document = decode(content.decode("utf-8"))
+        document = decode(content.decode("utf-8"), "MALFORMED_RESPONSE_JSON")
     except UnicodeError:
         if detailed_errors:
-            raise error("MALFORMED_JSON", False) from None
+            raise error("MALFORMED_RESPONSE_JSON", False) from None
         raise
     if detailed_errors and (type(document) is not dict or type(document.get("choices")) is not list):
         raise error("INVALID_RESPONSE_ENVELOPE", False)
@@ -101,4 +101,4 @@ def complete_json(session, url, body, api_key, timeout, *, read, on_http_failure
         raise error("PROVIDER_CONTRACT", False)
     if not isinstance(message.get("content") if detailed_errors else message["content"], str) or not message["content"].strip():
         incomplete()
-    return decode(message["content"]), document.get("model")
+    return decode(message["content"], "MALFORMED_JSON"), document.get("model")

@@ -7,12 +7,13 @@ from pathlib import Path
 import tempfile
 import unittest
 from unittest.mock import patch
+from types import SimpleNamespace
 
 from league_knowledge_platform import *
 from league_knowledge_platform.gold_governance import gold_operation_document
 from league_knowledge_platform.gold_integration_input import IntegrationInspection, json_value
 from gold_document_fixtures import layout, topic
-from gold_integration_fixtures import BASE, FakeAgent, FakeValidator, source, plan, evaluation
+from gold_integration_fixtures import BASE, FakeAgent, FakeValidator, fixture_dispositions, source, plan, evaluation
 from test_gold_governance_models import examples, operation, SUPPORT
 from test_gold_models import identity, unit
 from selection_http_fixtures import SelectionHTTPAdapter, envelope, requests
@@ -238,8 +239,9 @@ class IntegrationProvenanceTests(unittest.TestCase):
         with DeepSeekIntegrationAgent(api_key='offline-fixture', http_adapter=http) as agent, \
                 patch('league_knowledge_platform.gold_integration.load_integration_source', return_value=incoming):
             with self.assertRaises(IntegrationOperationalError) as caught:
-                prepare_gold_integration('B', agent=agent, validator=validator, gold_config=self.gold)
-        self.assertEqual((caught.exception.code, caught.exception.phase), ('SOURCE_ITEM_COVERAGE', 'PLAN'))
+                typed_fixture = SimpleNamespace(propose=lambda request: fixture_dispositions(agent.propose(request), request))
+                prepare_gold_integration('B', agent=typed_fixture, validator=validator, gold_config=self.gold)
+        self.assertEqual((caught.exception.code, caught.exception.phase), ('DISPOSITION_COVERAGE', 'PLAN'))
         self.assertEqual(validator.calls, [])
 
     def test_semantic_rejection_is_required_even_with_complete_constructed_references(self):
@@ -249,7 +251,8 @@ class IntegrationProvenanceTests(unittest.TestCase):
         with DeepSeekIntegrationAgent(api_key='offline-fixture', http_adapter=http) as agent, \
                 patch('league_knowledge_platform.gold_integration.load_integration_source', return_value=self.request.source):
             with self.assertRaises(IntegrationValidationFailed) as caught:
-                prepare_gold_integration('B', agent=agent, validator=validator, gold_config=self.gold)
+                typed_fixture = SimpleNamespace(propose=lambda request: fixture_dispositions(agent.propose(request), request))
+                prepare_gold_integration('B', agent=typed_fixture, validator=validator, gold_config=self.gold)
         self.assertEqual(len(caught.exception.rounds), 3)
         self.assertEqual((len(http.calls), len(validator.calls)), (3, 3))
         self.assertEqual(load_gold_snapshot(self.gold).snapshot, BASE)

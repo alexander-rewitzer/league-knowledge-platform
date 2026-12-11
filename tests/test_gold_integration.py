@@ -88,7 +88,7 @@ class PreparationTests(unittest.TestCase):
     def test_missing_coverage_is_operational_and_does_not_invoke_validator(self):
         self.source_loader.return_value=source('source-item-000001','source-item-000002')
         with self.assertRaises(IntegrationOperationalError) as caught:self.run_prepare()
-        self.assertEqual(caught.exception.code,'SOURCE_ITEM_COVERAGE')
+        self.assertEqual(caught.exception.code,'DISPOSITION_COVERAGE')
         self.assertEqual(caught.exception.rounds,())
         self.assertEqual(self.validator.calls,[])
 

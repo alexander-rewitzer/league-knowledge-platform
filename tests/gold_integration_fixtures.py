@@ -7,8 +7,9 @@ from league_knowledge_platform import (
     IntegrationPlan, IntegrationEvaluation, IntegrationGate, IntegrationGateEvaluation,
     IntegrationVerdict, IntegrationIssue, SemanticCallMetadata, GoldSnapshot,
     GoldSnapshotReference, GoldOperationKind, GoldCreatePayload, GoldNewUnitIntent,
-    GoldProvenance, GoldUnitPlacement, SourceKnowledgeOutcome,
+    GoldProvenance, GoldUnitPlacement, SourceKnowledgeOutcome, GoldItemDisposition,
 )
+from league_knowledge_platform.gold_governance import _new_intents
 from league_knowledge_platform.gold_integration_input import IntegrationSource
 from gold_document_fixtures import document, layout, topic
 from test_gold_governance_models import SUPPORT, examples, operation, placement
@@ -65,8 +66,42 @@ class FakeAgent:
         if isinstance(value, Exception):
             raise value
         if callable(value):
-            return value(request)
-        return plan(value, source_reference=request.source.reference, base_reference=request.inspection.reference)
+            result = value(request)
+        else:
+            result = plan(value, source_reference=request.source.reference, base_reference=request.inspection.reference)
+        return fixture_dispositions(result, request)
+
+
+def fixture_dispositions(plan, request):
+    """Supply test-role decisions explicitly when older structural fixtures are reused."""
+    if not isinstance(plan, IntegrationPlan) or plan.schema_version != 1:
+        return plan
+    before = {u.knowledge_id: u for d in request.inspection.snapshot.documents for u in d.units}
+    incorporated, targets = set(), {}
+    for operation in plan.operations:
+        payload = operation.payload
+        resulting = [intent.unit for intent in _new_intents(payload)]
+        for name in ("resulting_unit", "survivor_unit"):
+            proposed = getattr(payload, name, None)
+            if proposed is not None:
+                resulting.append(proposed)
+        for unit in resulting:
+            old = before.get(unit.knowledge_id)
+            if old is None or old.content != unit.content:
+                incorporated.update(ref.source_item_id for ref in unit.provenance
+                                    if ref.source_knowledge_artifact == request.source.reference)
+        candidates = set(getattr(payload, "target_knowledge_ids", ()))
+        candidates.update(getattr(payload, "claim_knowledge_ids", ()))
+        candidates.add(getattr(payload, "target_knowledge_id", None))
+        if operation.kind is GoldOperationKind.LINK:
+            candidates.update((payload.relation.source_knowledge_id, payload.relation.relation.target_knowledge_id))
+        for ref in operation.source_refs:
+            targets.setdefault(ref.source_item_id, set()).update(candidates & before.keys())
+    rows = tuple(GoldItemDisposition(item, "INTEGRATED") if item in incorporated or not targets[item]
+                 else GoldItemDisposition(item, "ALREADY_REPRESENTED", tuple(sorted(targets[item])),
+                                          reason="The fixture's existing unit represents this claim.")
+                 for item in sorted(targets))
+    return replace(plan, schema_version=2, integration_contract_version=2, dispositions=rows)
 
 
 class FakeValidator:

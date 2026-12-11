@@ -139,7 +139,7 @@ class CommitTests(unittest.TestCase):
             with self.subTest(changes=changes), self.assertRaises(GoldHistoryCompatibilityError):
                 view.find_integration(replace(record.source_reference, **changes))
         with self.assertRaises(GoldHistoryCompatibilityError):
-            view.find_integration(record.source_reference, integration_contract_version=2)
+            view.find_integration(record.source_reference, integration_contract_version=1)
 
     def test_new_stale_preparation_rejected_but_original_success_reused(self):
         old = self.prepare(1)
@@ -490,7 +490,7 @@ with patch('league_knowledge_platform.gold_integration.load_integration_source',
         import copy
         def missing_events(node): node['integration']['events'] = []
         def bad_effect(node): node['integration']['effects']['units'] = []
-        def bad_schema(node): node['integration']['schema_version'] = 2
+        def bad_schema(node): node['integration']['schema_version'] = 3
         def bad_round(node): node['integration']['rounds'][0]['decision'] = 'REJECT'
         def changed_structure(node): node['integration']['operations'][0]['new_placements'][0]['placement']['position'] = 0
         def extra_field(node): node['integration']['unexpected'] = True
