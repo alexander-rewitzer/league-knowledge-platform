@@ -263,10 +263,13 @@ class GoldCommitCompatibilityTests(unittest.TestCase):
         self.assertEqual(load_gold_history(self.gold).integrations, (committed.integration,))
 
     def test_replay_rejects_unknown_item_in_otherwise_consistent_nonempty_history(self):
+        from league_knowledge_platform.gold_coverage import coverage_receipt
         committed = commit_prepared_integration(self.prepare(), gold_config=self.gold, **self.configs)
         record = committed.integration
         unknown = 'source-item-999999'
         altered = replace(record, source_item_ids=(unknown,),
+            coverage=coverage_receipt(tuple(replace(row, source_item_id=unknown)
+                                            for row in record.coverage.dispositions)),
             operations=(replace(record.operations[0], source_item_ids=(unknown,)),),
             effects=replace(record.effects, source_item_accounting=((unknown, ('op-1',)),)), events=())
         snapshot = load_gold_snapshot(self.gold).snapshot
@@ -280,6 +283,7 @@ class GoldCommitCompatibilityTests(unittest.TestCase):
         self.assertEqual(files(self.gold.root), before)
 
     def test_replay_rejects_history_that_omits_a_canonical_source_item(self):
+        from league_knowledge_platform.gold_coverage import coverage_receipt
         configs, _ = workspace(self.root / 'two-items')
         process_source_knowledge('A', audit_capability=FakeAudit([audit_response(
             ('Preserve Charm.', ('input-000001',)), ('Missing it creates an engage window.', ('input-000002',)))]),
@@ -290,6 +294,8 @@ class GoldCommitCompatibilityTests(unittest.TestCase):
         self.assertEqual(len(record.source_item_ids), 2)
         kept = record.source_item_ids[0]
         altered = replace(record, source_item_ids=(kept,),
+            coverage=coverage_receipt(tuple(row for row in record.coverage.dispositions
+                                            if row.source_item_id == kept)),
             operations=(replace(record.operations[0], source_item_ids=(kept,)),),
             effects=replace(record.effects, source_item_accounting=((kept, ('op-1',)),)), events=())
         snapshot = load_gold_snapshot(self.gold).snapshot

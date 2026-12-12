@@ -1,16 +1,19 @@
 """One explicit, transient preparation operation; no durable success or publication."""
 
 from dataclasses import replace
+from types import SimpleNamespace
 
 from .gold_application import (IntegrationEffects, apply_integration_plan, validate_integration_plan,
                                integration_effects, logical_gold_hash)
 from .gold_document_models import GoldConfig
 from .gold_models import GoldContractError
 from .gold_documents import validate_gold_snapshot
+from .gold_coverage import coverage_links, coverage_receipt, validate_coverage_effects
 from .source_audit_models import SourceAuditError
 from .gold_integration_input import IntegrationInspection, load_integration_source
 from .gold_integration_models import (
-    IntegrationAgentRequest, IntegrationConfig, IntegrationError, IntegrationEvaluation,
+    INTEGRATION_SCHEMA_VERSION,
+    IntegrationAgentRequest, IntegrationConfig, IntegrationError, IntegrationEvaluation, IntegrationPlan,
     IntegrationOperationalError, IntegrationRound, IntegrationValidationFailed,
     IntegrationValidatorRequest, PreparedIntegrationResult, require,
 )
@@ -35,6 +38,20 @@ def validate_integration_evaluation(evaluation, plan, source_item_ids, base):
     return evaluation
 
 
+def _candidate_effects(plan, base, base_reference, source_reference, item_ids):
+    candidate = apply_integration_plan(plan, base=base, source_reference=source_reference,
+                                      source_item_ids=item_ids, base_reference=base_reference)
+    effects = integration_effects(base, candidate, plan, item_ids)
+    if plan.schema_version == 2:
+        from .gold_events import operation_audits
+        audits = operation_audits(SimpleNamespace(base_snapshot=base, plan=plan))
+        before = {unit.knowledge_id: unit for unit in validate_gold_snapshot(base).units}
+        links = coverage_links(plan.dispositions, source_reference, effects, audits)
+        validate_coverage_effects(coverage_receipt(plan.dispositions, links), item_ids,
+                                  source_reference, before, effects, audits, require)
+    return candidate, effects
+
+
 def validate_prepared_integration(result):
     """Reconstruct integrity only; this cannot certify canonical input or durable success.
 
@@ -50,24 +67,29 @@ def validate_prepared_integration(result):
     if result.outcome == "NO_SOURCE_KNOWLEDGE":
         require(not result.source_item_ids and result.plan is None and not result.rounds, "EMPTY_RESULT")
         candidate = result.base_snapshot
+        effects = integration_effects(candidate, candidate, None, ())
     else:
         require(bool(result.source_item_ids) and 1 <= len(result.rounds) <= 3, "RESULT_ROUNDS")
         for n, record in enumerate(result.rounds, 1):
             require(record.number == n and record.plan.source_reference == result.source_reference
-                    and record.plan.base_reference == result.base_reference, "RESULT_ROUND_CONTEXT")
+                    and record.plan.base_reference == result.base_reference
+                    and record.plan.schema_version == result.schema_version, "RESULT_ROUND_CONTEXT")
             require(record.evaluation.decision == ("PASS" if n == len(result.rounds) else "REJECT"), "RESULT_DECISION")
             validate_integration_plan(record.plan, base=result.base_snapshot,
                 source_reference=result.source_reference, source_item_ids=frozenset(result.source_item_ids),
                 base_reference=result.base_reference)
             validate_integration_evaluation(record.evaluation, record.plan,
                 frozenset(result.source_item_ids), result.base_snapshot)
+            if result.schema_version == INTEGRATION_SCHEMA_VERSION:
+                candidate, effects = _candidate_effects(record.plan, result.base_snapshot, result.base_reference,
+                    result.source_reference, frozenset(result.source_item_ids))
         require(result.plan == result.rounds[-1].plan, "RESULT_PLAN")
-        candidate = apply_integration_plan(result.plan, base=result.base_snapshot,
-            source_reference=result.source_reference, source_item_ids=frozenset(result.source_item_ids),
-            base_reference=result.base_reference)
+        if result.schema_version == 1:
+            candidate, effects = _candidate_effects(result.plan, result.base_snapshot, result.base_reference,
+                result.source_reference, frozenset(result.source_item_ids))
         require(result.outcome == ("PREPARED_NO_CHANGE" if candidate == result.base_snapshot else "PREPARED_CHANGE"), "OUTCOME")
     require(result.candidate_snapshot == candidate and result.candidate_sha256 == logical_gold_hash(candidate), "CANDIDATE_HASH")
-    require(result.effects == integration_effects(result.base_snapshot, candidate, result.plan, result.source_item_ids), "EFFECTS")
+    require(result.effects == effects, "EFFECTS")
     return result
 
 
@@ -89,6 +111,7 @@ def prepare_gold_integration(video_id, *, agent=None, validator=None, gold_confi
         inspection = IntegrationInspection(gold_config, integration_config)
         base, reference = inspection.snapshot, inspection.reference
         plan, candidate = None, base
+        effects = integration_effects(base, base, None, ())
         if source.item_ids:
             inspection.query("search_gold", query=" ".join(i.statement for i in source.artifact.candidate.items),
                              limit=10, status="ACTIVE")
@@ -98,8 +121,12 @@ def prepare_gold_integration(video_id, *, agent=None, validator=None, gold_confi
                 require(callable(getattr(agent, "propose", None)), "CONFIGURATION")
                 plan = agent.propose(IntegrationAgentRequest(source, inspection, integration_config, previous, feedback))
                 phase = "PLAN"
+                require(type(plan) is IntegrationPlan and plan.schema_version == INTEGRATION_SCHEMA_VERSION,
+                        "PREPARATION_CONTRACT_VERSION")
                 validate_integration_plan(plan, base=base, source_reference=source.reference,
                                           source_item_ids=source.item_ids, base_reference=reference)
+                phase = "APPLICATION"
+                candidate, effects = _candidate_effects(plan, base, reference, source.reference, source.item_ids)
                 phase = "INSPECTION"
                 inspection.include_plan_context(plan)
                 phase = "VALIDATOR"
@@ -113,17 +140,15 @@ def prepare_gold_integration(video_id, *, agent=None, validator=None, gold_confi
                 if len(rounds) >= integration_config.max_semantic_rounds:
                     raise IntegrationValidationFailed("INTEGRATION_VALIDATION_FAILED", phase="SEMANTIC", rounds=rounds)
                 previous, feedback = plan, evaluation
-            phase = "APPLICATION"
-            candidate = apply_integration_plan(plan, base=base, source_reference=source.reference,
-                                                source_item_ids=source.item_ids, base_reference=reference)
         phase = "INPUT"
         require(load_integration_source(video_id, **source_configs) == source, "SOURCE_CHANGED")
         phase = "RESULT"
         outcome = ("NO_SOURCE_KNOWLEDGE" if not source.item_ids else
                    "PREPARED_NO_CHANGE" if candidate == base else "PREPARED_CHANGE")
-        result = PreparedIntegrationResult(1, 1, source.reference, tuple(sorted(source.item_ids)), reference,
+        version = plan.schema_version if plan is not None else INTEGRATION_SCHEMA_VERSION
+        result = PreparedIntegrationResult(version, version, source.reference, tuple(sorted(source.item_ids)), reference,
             base, candidate, plan, tuple(rounds), outcome,
-            integration_effects(base, candidate, plan, source.item_ids), logical_gold_hash(base),
+            effects, logical_gold_hash(base),
             logical_gold_hash(candidate), context)
         return validate_prepared_integration(result)
     except IntegrationValidationFailed:

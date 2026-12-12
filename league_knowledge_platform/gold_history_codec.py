@@ -14,6 +14,7 @@ from .gold_history_models import (
     GoldOperationAudit, GoldCreatedPlacement, GoldRoundAudit, check,
 )
 from .selection_models import SemanticCallMetadata
+from .gold_coverage import GoldCoverageReceipt, GoldItemDisposition
 
 
 def keys(value, kind):
@@ -28,7 +29,28 @@ def array(value):
 
 
 def document(record):
-    return _document_value(asdict(record))
+    data = asdict(record)
+    if record.schema_version == 1:
+        del data["coverage"]
+        for operation in data["operations"]:
+            del operation["reused_source_item_ids"]
+    return _document_value(data)
+
+
+def _coverage(value):
+    value = dict(keys(value, GoldCoverageReceipt))
+    rows = []
+    for row in array(value["dispositions"]):
+        row = dict(keys(row, GoldItemDisposition))
+        row["references"] = tuple(array(row["references"]))
+        rows.append(GoldItemDisposition(**row))
+    value["dispositions"] = tuple(rows)
+    for name in ("omission_counts", "integrated_links"):
+        value[name] = tuple(tuple(array(entry)) for entry in array(value[name]))
+    for name in ("represented_ratio", "omission_ratio"):
+        if value[name] is not None:
+            value[name] = tuple(array(value[name]))
+    return GoldCoverageReceipt(**value)
 
 
 def encode_history(value):
@@ -56,10 +78,15 @@ def _placement(value):
     return GoldCreatedPlacement(value["knowledge_id"], GoldPlacementIntent(**keys(value["placement"], GoldPlacementIntent)))
 
 
-def _audit(value):
-    value = dict(keys(value, GoldOperationAudit))
+def _audit(value, history_version):
+    names = {field.name for field in fields(GoldOperationAudit)}
+    if history_version == 1:
+        names.remove("reused_source_item_ids")
+    value = dict(keys(value, " ".join(names)))
     value["kind"] = GoldOperationKind(value["kind"])
-    for name in ("source_item_ids", "affected_knowledge_ids", "merged_ids"):
+    for name in ("source_item_ids", "affected_knowledge_ids", "merged_ids", "reused_source_item_ids"):
+        if name not in value:
+            continue
         value[name] = tuple(array(value[name]))
     value["new_placements"] = tuple(_placement(v) for v in array(value["new_placements"]))
     value["support"] = tuple(_addition(v) for v in array(value["support"]))
@@ -95,12 +122,17 @@ def _event(value):
 def decode_integration_record(value):
     try:
         original = value
-        value = dict(keys(value, GoldIntegrationRecord))
+        names = {field.name for field in fields(GoldIntegrationRecord)}
+        if type(value) is dict and value.get("schema_version") == 1:
+            names.remove("coverage")
+        value = dict(keys(value, " ".join(names)))
+        if "coverage" in value:
+            value["coverage"] = _coverage(value["coverage"])
         value["source_reference"] = GoldSourceArtifactReference(**keys(value["source_reference"], GoldSourceArtifactReference))
         for name in ("base_reference", "result_reference"):
             value[name] = GoldSnapshotReference(**keys(value[name], GoldSnapshotReference))
         value["source_item_ids"] = tuple(array(value["source_item_ids"]))
-        value["operations"] = tuple(_audit(v) for v in array(value["operations"]))
+        value["operations"] = tuple(_audit(v, value["schema_version"]) for v in array(value["operations"]))
         rounds = []
         for r in array(value["rounds"]):
             r = dict(keys(r, GoldRoundAudit))

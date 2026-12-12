@@ -15,6 +15,12 @@ from gold_integration_fixtures import BASE, META, source, plan, evaluation
 from test_gold_inspection import inspection_snapshot
 from test_gold_governance_models import SUPPORT
 from selection_http_fixtures import SelectionHTTPAdapter, envelope, requests
+from league_knowledge_platform import DeepSeekIntegrationAgent as CurrentAgent
+
+
+class DeepSeekIntegrationAgent(CurrentAgent):
+    """Keep the original v4 boundary regressions executable."""
+    _proposal_version = 1
 
 
 def proposal():
@@ -51,6 +57,22 @@ def create_draft(incoming, groups):
 
 def request_payload(http, index):
     return json.loads(json.loads(http.calls[index][0].body)['messages'][1]['content'])
+
+
+def compact_create(incoming, groups, dispositions):
+    draft = create_draft(incoming, groups)['proposal']
+    containers = draft.pop('layouts')
+    for container in containers:
+        for topic in container['topics']:
+            del topic['position'], topic['units']
+    for operation in draft['operations']:
+        intent = operation['payload']['new_unit']
+        del intent['unit']['status'], intent['unit']['merged_into'], intent['placement']['position']
+    return {'proposal': {**draft, 'containers': containers, 'dispositions': dispositions}}
+
+
+def dispositions(*, integrated=(), represented=(), redundant=(), omitted=()):
+    return {name: list(entries) for name, entries in locals().items()}
 
 
 @unittest.skipIf(requests is None,'Install requirements-transcripts.txt for offline HTTP fixtures')
@@ -295,7 +317,8 @@ class DeepSeekIntegrationTests(unittest.TestCase):
 
     def test_conflict_resolves_new_claim_alias_without_replacing_observed_claim_identity(self):
         incoming = self.request.source
-        draft = create_draft(incoming, [['source-item-000001']])
+        item = 'source-item-000001'
+        draft = compact_create(incoming, [[item]], dispositions(integrated=[item]))
         entry = draft['proposal']['operations'][0]
         existing_id = BASE.documents[0].units[0].knowledge_id
         entry['kind'] = 'FLAG_CONFLICT'
@@ -305,7 +328,7 @@ class DeepSeekIntegrationTests(unittest.TestCase):
                             'contradictions': [{'source_knowledge_id': 'new-unit-1', 'relation': {
                                 'kind': 'contradicts', 'target_knowledge_id': existing_id}}],
                             'provenance_additions': [], 'conflict_reason': 'Incompatible conditions.'}
-        agent, _ = self.adapter(DeepSeekIntegrationAgent, [(200, envelope(structure_query())), (200, envelope(draft))])
+        agent, _ = self.adapter(CurrentAgent, [(200, envelope(structure_query())), (200, envelope(draft))])
         validator, _ = self.adapter(DeepSeekIntegrationValidator, [(200, envelope(evaluation_document(evaluation())))])
         with patch('league_knowledge_platform.gold_integration.load_integration_source', return_value=incoming):
             result = prepare_gold_integration(incoming.reference.source_id, gold_config=self.gold,
@@ -322,8 +345,9 @@ class DeepSeekIntegrationTests(unittest.TestCase):
         incoming = source(*item_ids)
         gold = GoldConfig(Path(self.directory.name) / 'empty-gold')
         before = initialize_gold_store(gold)
-        draft = create_draft(incoming, [item_ids[start:start + 14] for start in range(0, len(item_ids), 14)])
-        agent, http = self.adapter(DeepSeekIntegrationAgent, [(200, envelope(structure_query())), (200, envelope(draft))])
+        groups = [item_ids[start:start + 14] for start in range(0, len(item_ids), 14)]
+        draft = compact_create(incoming, groups, dispositions(integrated=item_ids))
+        agent, http = self.adapter(CurrentAgent, [(200, envelope(structure_query())), (200, envelope(draft))])
         validator, validation_http = self.adapter(DeepSeekIntegrationValidator,
                                                   [(200, envelope(evaluation_document(evaluation())))])
         with patch('league_knowledge_platform.gold_integration.load_integration_source', return_value=incoming):
@@ -344,18 +368,21 @@ class DeepSeekIntegrationTests(unittest.TestCase):
 
     def test_missing_duplicate_and_unknown_source_accounting_stops_before_validator(self):
         incoming = source('source-item-000001', 'source-item-000002')
-        cases = ((['source-item-000001'], 'SOURCE_ITEM_COVERAGE', 'PLAN'),
-                 (['source-item-000001'] * 2, 'INVALID_OUTPUT', 'AGENT'),
-                 (['source-item-000001', 'source-item-000003'], 'INVALID_OUTPUT', 'AGENT'))
-        for group, code, phase in cases:
+        first, second = 'source-item-000001', 'source-item-000002'
+        cases = (([first], [first], 'INCOMPLETE_DISPOSITIONS'),
+                 ([first, first], [first, second], 'DUPLICATE_ASSOCIATION'),
+                 ([first, 'source-item-000003'], [first, second], 'UNKNOWN_ASSOCIATION'))
+        for group, ledger, code in cases:
             with self.subTest(group=group):
-                agent, _ = self.adapter(DeepSeekIntegrationAgent, [(200, envelope(create_draft(incoming, [group])))])
+                draft = compact_create(incoming, [group], dispositions(integrated=ledger))
+                agent, _ = self.adapter(CurrentAgent, [(200, envelope(draft))])
                 validator, validation_http = self.adapter(DeepSeekIntegrationValidator, [])
                 with patch('league_knowledge_platform.gold_integration.load_integration_source', return_value=incoming):
                     with self.assertRaises(IntegrationOperationalError) as caught:
                         prepare_gold_integration(incoming.reference.source_id, gold_config=self.gold,
                                                  agent=agent, validator=validator)
-                self.assertEqual((caught.exception.code, caught.exception.phase, caught.exception.rounds), (code, phase, ()))
+                self.assertEqual((caught.exception.code, caught.exception.phase, caught.exception.rounds),
+                                 (code, 'AGENT', ()))
                 self.assertEqual(validation_http.calls, [])
 
     def test_refinement_contains_original_items_entire_previous_plan_and_feedback(self):

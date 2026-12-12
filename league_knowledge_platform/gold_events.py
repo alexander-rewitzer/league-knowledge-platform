@@ -9,6 +9,7 @@ from .gold_governance import _new_intents
 from .gold_governance_models import (GoldOperationKind, GoldCreatePayload, GoldNewUnitIntent, GoldFlagConflictPayload,
                                     GoldProvenanceAddition, GoldRelationIntent)
 from .gold_models import GoldContractState, GoldStatus, GoldProvenance, GoldRelationKind
+from .gold_coverage import validate_coverage_effects
 from .gold_history_models import (
     GoldChangeEvent, GoldEventType as Event, GoldOperationAudit, GoldCreatedPlacement,
     check,
@@ -19,6 +20,7 @@ def operation_audits(result):
     if result.plan is None:
         return ()
     before = {u.knowledge_id: u for u in validate_gold_snapshot(result.base_snapshot).units}
+    reused_support = dict(result.plan.reused_support)
     values = []
     for o in result.plan.operations:
         p, kind = o.payload, o.kind
@@ -54,7 +56,8 @@ def operation_audits(result):
         values.append(GoldOperationAudit(o.operation_id, kind, tuple(sorted(r.source_item_id for r in o.source_refs)),
             tuple(sorted(set(ids))), new, support, relations, survivor,
             tuple(i for i in ids if i != survivor) if survivor else (),
-            p.conflict_reason if kind is GoldOperationKind.FLAG_CONFLICT else None, o.rationale))
+            p.conflict_reason if kind is GoldOperationKind.FLAG_CONFLICT else None, o.rationale,
+            reused_support.get(o.operation_id, ())))
     return tuple(values)
 
 
@@ -74,7 +77,11 @@ def validate_audited_state(record, base, candidate):
     after = {u.knowledge_id: u for u in validate_gold_snapshot(candidate).units}
     check(len({o.operation_id for o in record.operations}) == len(record.operations), "OPERATION_IDS")
     items = set(record.source_item_ids)
-    check({i for o in record.operations for i in o.source_item_ids} == items, "SOURCE_ACCOUNTING")
+    if record.schema_version == 1:
+        check({i for o in record.operations for i in o.source_item_ids} == items, "SOURCE_ACCOUNTING")
+    else:
+        validate_coverage_effects(record.coverage, items, record.source_reference,
+                                  before, record.effects, record.operations, check)
     check(all(set(o.source_item_ids) <= items for o in record.operations), "SOURCE_ACCOUNTING")
     check(set(before) <= set(after), "KNOWLEDGE_LOSS")
     check(all(set(o.affected_knowledge_ids) <= set(after) for o in record.operations), "OPERATION_TARGET")
@@ -168,7 +175,8 @@ def validate_audited_state(record, base, candidate):
     if record.outcome == "NO_SOURCE_KNOWLEDGE":
         check(not items and not record.operations and not record.rounds and base == candidate, "EMPTY_RECORD")
     else:
-        check(bool(items) and bool(record.operations) and 1 <= len(record.rounds) <= 3, "SEMANTIC_RECORD")
+        check(bool(items) and (bool(record.operations) or record.schema_version == 2)
+              and 1 <= len(record.rounds) <= 3, "SEMANTIC_RECORD")
         for number, r in enumerate(record.rounds, 1):
             check(r.number == number and r.decision == ("PASS" if number == len(record.rounds) else "REJECT"), "ROUND_HISTORY")
         check(record.outcome == ("PREPARED_NO_CHANGE" if base == candidate else "PREPARED_CHANGE"), "RECORD_OUTCOME")
@@ -180,6 +188,32 @@ def derive_gold_events(record, base, candidate):
     after_units = {u.knowledge_id: u for d in candidate.documents for u in d.units + d.historical_units}
     changed = {u.knowledge_id for u in record.effects.units}
     events = []
+    current_contract = record.schema_version == 2
+    original_support = {
+        unit.knowledge_id: {ref.source_item_id for ref in unit.provenance
+                            if ref.source_knowledge_artifact == record.source_reference}
+        for document in base.documents for unit in document.units
+    } if current_contract else {}
+
+    def scoped_support(operation, targets):
+        items = {addition.provenance.source_item_id for addition in operation.support
+                 if addition.knowledge_id in targets and addition.provenance.source_knowledge_artifact == record.source_reference}
+        if operation.kind is GoldOperationKind.FLAG_CONFLICT:
+            # A primary contributor can already support an existing claim. Scope
+            # that evidence using the pinned base, never another operation's additions.
+            primary = set(operation.source_item_ids)
+            for target in targets:
+                items.update(primary.intersection(original_support.get(target, ())))
+        elif operation.reused_source_item_ids:
+            target = operation.survivor_id or operation.affected_knowledge_ids[0]
+            if target in targets:
+                items.update(operation.reused_source_item_ids)
+        return items
+
+    def content_sources(operation, target):
+        if current_contract:
+            return tuple(sorted(set(operation.source_item_ids) | scoped_support(operation, (target,))))
+        return None  # Keep the original history projection for legacy records.
 
     def add(kind, ids, origins, *, index=None, survivor=None, merged=(), reason=None, source_items=None):
         ids = tuple(sorted(set(ids)))
@@ -194,9 +228,15 @@ def derive_gold_events(record, base, candidate):
             merged, reason, tuple(sorted({o.rationale for o in origins}))))
 
     if base == candidate:
-        add(Event.NO_CHANGE_RECORDED, {i for o in record.operations for i in o.affected_knowledge_ids},
+        represented = (None if record.coverage is None else tuple(
+            row for row in record.coverage.dispositions if row.status == "ALREADY_REPRESENTED"))
+        represented_ids = set() if represented is None else {ref for row in represented for ref in row.references}
+        source_items = None if represented is None else tuple(sorted(
+            {i for o in record.operations for i in o.source_item_ids} | {row.source_item_id for row in represented}))
+        add(Event.NO_CHANGE_RECORDED, {i for o in record.operations for i in o.affected_knowledge_ids} | represented_ids,
             {o.operation_id for o in record.operations},
-            reason="NO_SOURCE_KNOWLEDGE" if record.outcome == "NO_SOURCE_KNOWLEDGE" else "NO_CANONICAL_MUTATION")
+            reason="NO_SOURCE_KNOWLEDGE" if record.outcome == "NO_SOURCE_KNOWLEDGE" else "NO_CANONICAL_MUTATION",
+            source_items=source_items)
         return tuple(events)
     for o in record.operations:
         for n in o.new_placements:
@@ -205,19 +245,34 @@ def derive_gold_events(record, base, candidate):
             add(Event.KNOWLEDGE_CREATED, (n.knowledge_id,), (o.operation_id,), source_items=items)
         if o.kind in (GoldOperationKind.ENRICH, GoldOperationKind.REWRITE) and set(o.affected_knowledge_ids) & changed:
             add(Event.KNOWLEDGE_ENRICHED if o.kind is GoldOperationKind.ENRICH else Event.KNOWLEDGE_REWRITTEN,
-                o.affected_knowledge_ids, (o.operation_id,))
+                o.affected_knowledge_ids, (o.operation_id,),
+                source_items=content_sources(o, o.affected_knowledge_ids[0]))
         if o.kind is GoldOperationKind.MERGE:
+            items = content_sources(o, o.survivor_id)
             for retired in o.merged_ids:
-                add(Event.KNOWLEDGE_MERGED, (o.survivor_id, retired), (o.operation_id,), survivor=o.survivor_id, merged=(retired,))
+                add(Event.KNOWLEDGE_MERGED, (o.survivor_id, retired), (o.operation_id,),
+                    survivor=o.survivor_id, merged=(retired,), source_items=items)
         if o.kind is GoldOperationKind.FLAG_CONFLICT:
-            add(Event.CONFLICT_FLAGGED, o.affected_knowledge_ids, (o.operation_id,), reason=o.conflict_reason)
+            items = None
+            if current_contract:
+                items = tuple(sorted(set(o.source_item_ids) | scoped_support(o, o.affected_knowledge_ids)))
+            add(Event.CONFLICT_FLAGGED, o.affected_knowledge_ids, (o.operation_id,),
+                reason=o.conflict_reason, source_items=items)
     for index, support in enumerate(record.effects.provenance_additions):
         origins = tuple(o.operation_id for o in record.operations if support in o.support)
         items = ((support.provenance.source_item_id,) if support.provenance.source_knowledge_artifact == record.source_reference else None)
         add(Event.PROVENANCE_ADDED, (support.knowledge_id,), origins, index=index, source_items=items)
     for index, edge in enumerate(record.effects.relation_additions):
         ids = (edge.source_knowledge_id, edge.relation.target_knowledge_id)
-        origins = tuple(o.operation_id for o in record.operations if edge in o.relations)
-        add(Event.RELATION_ADDED, ids, origins, index=index)
+        operations = tuple(o for o in record.operations if edge in o.relations)
+        items = None
+        if current_contract:
+            associated = set()
+            for operation in operations:
+                associated.update(scoped_support(operation, ids))
+                if operation.kind is not GoldOperationKind.FLAG_CONFLICT:
+                    associated.update(operation.source_item_ids)
+            items = tuple(sorted(associated))
+        add(Event.RELATION_ADDED, ids, {o.operation_id for o in operations}, index=index, source_items=items)
     check(bool(events), "EVENT_DERIVATION")
     return tuple(events)

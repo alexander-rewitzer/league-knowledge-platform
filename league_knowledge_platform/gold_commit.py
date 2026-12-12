@@ -12,7 +12,7 @@ from .gold_store import (
 )
 from .gold_integration import prepare_gold_integration, validate_prepared_integration
 from .gold_integration_input import load_integration_source
-from .gold_integration_models import IntegrationConfig
+from .gold_integration_models import INTEGRATION_SCHEMA_VERSION, IntegrationConfig
 from .gold_history import (
     history_errors, load_gold_history, read_selected_history, history_node, history_path, coordinated_selector,
 )
@@ -52,6 +52,7 @@ def commit_prepared_integration(result, *, gold_config=GoldConfig(), clock=None,
         prior = view.find_integration(result.source_reference)
         if prior is not None:
             return _reused(view, prior, source)
+        check(result.schema_version == INTEGRATION_SCHEMA_VERSION, "PREPARATION_CONTRACT_VERSION")
         check(view.gold_reference == result.base_reference, "STALE_PREPARED_INTEGRATION")
         target = result.base_reference
         if result.would_change_gold:
@@ -72,11 +73,12 @@ def commit_prepared_integration(result, *, gold_config=GoldConfig(), clock=None,
             timestamp = datetime.now(timezone.utc) if clock is None else clock()
             if isinstance(timestamp, datetime):
                 timestamp = timestamp.isoformat()
-            record = GoldIntegrationRecord(1, 1, result.schema_version, result.integration_contract_version,
+            record = GoldIntegrationRecord(result.schema_version, result.integration_contract_version,
+                result.schema_version, result.integration_contract_version,
                 "integration-" + uuid4().hex, timestamp, result.source_reference, result.source_item_ids,
                 result.base_reference, target, result.base_sha256, result.candidate_sha256, result.outcome,
                 operation_audits(result), tuple(GoldRoundAudit(r.number, r.plan.metadata, r.evaluation.metadata,
-                    r.evaluation.decision) for r in result.rounds), result.context, result.effects, ())
+                    r.evaluation.decision) for r in result.rounds), result.context, result.effects, (), result.coverage)
             record = replace(record, events=derive_gold_events(record, result.base_snapshot, result.candidate_snapshot))
             identity = uuid4().hex
             content = encode_history(history_node(identity, view.reference, result.base_reference, target,
