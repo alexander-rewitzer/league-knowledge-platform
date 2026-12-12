@@ -188,14 +188,32 @@ def derive_gold_events(record, base, candidate):
     after_units = {u.knowledge_id: u for d in candidate.documents for u in d.units + d.historical_units}
     changed = {u.knowledge_id for u in record.effects.units}
     events = []
-    integrated_by_target = {}
-    if record.coverage is not None:
-        for item, operation_id, target in record.coverage.integrated_links:
-            integrated_by_target.setdefault((operation_id, target), set()).add(item)
+    current_contract = record.schema_version == 2
+    original_support = {
+        unit.knowledge_id: {ref.source_item_id for ref in unit.provenance
+                            if ref.source_knowledge_artifact == record.source_reference}
+        for document in base.documents for unit in document.units
+    } if current_contract else {}
+
+    def scoped_support(operation, targets):
+        items = {addition.provenance.source_item_id for addition in operation.support
+                 if addition.knowledge_id in targets and addition.provenance.source_knowledge_artifact == record.source_reference}
+        if operation.kind is GoldOperationKind.FLAG_CONFLICT:
+            # A primary contributor can already support an existing claim. Scope
+            # that evidence using the pinned base, never another operation's additions.
+            primary = set(operation.source_item_ids)
+            for target in targets:
+                items.update(primary.intersection(original_support.get(target, ())))
+        elif operation.reused_source_item_ids:
+            target = operation.survivor_id or operation.affected_knowledge_ids[0]
+            if target in targets:
+                items.update(operation.reused_source_item_ids)
+        return items
 
     def content_sources(operation, target):
-        linked = integrated_by_target.get((operation.operation_id, target), ())
-        return tuple(sorted(set(operation.source_item_ids).union(linked)))
+        if current_contract:
+            return tuple(sorted(set(operation.source_item_ids) | scoped_support(operation, (target,))))
+        return None  # Keep the original history projection for legacy records.
 
     def add(kind, ids, origins, *, index=None, survivor=None, merged=(), reason=None, source_items=None):
         ids = tuple(sorted(set(ids)))
@@ -235,14 +253,26 @@ def derive_gold_events(record, base, candidate):
                 add(Event.KNOWLEDGE_MERGED, (o.survivor_id, retired), (o.operation_id,),
                     survivor=o.survivor_id, merged=(retired,), source_items=items)
         if o.kind is GoldOperationKind.FLAG_CONFLICT:
-            add(Event.CONFLICT_FLAGGED, o.affected_knowledge_ids, (o.operation_id,), reason=o.conflict_reason)
+            items = None
+            if current_contract:
+                items = tuple(sorted(set(o.source_item_ids) | scoped_support(o, o.affected_knowledge_ids)))
+            add(Event.CONFLICT_FLAGGED, o.affected_knowledge_ids, (o.operation_id,),
+                reason=o.conflict_reason, source_items=items)
     for index, support in enumerate(record.effects.provenance_additions):
         origins = tuple(o.operation_id for o in record.operations if support in o.support)
         items = ((support.provenance.source_item_id,) if support.provenance.source_knowledge_artifact == record.source_reference else None)
         add(Event.PROVENANCE_ADDED, (support.knowledge_id,), origins, index=index, source_items=items)
     for index, edge in enumerate(record.effects.relation_additions):
         ids = (edge.source_knowledge_id, edge.relation.target_knowledge_id)
-        origins = tuple(o.operation_id for o in record.operations if edge in o.relations)
-        add(Event.RELATION_ADDED, ids, origins, index=index)
+        operations = tuple(o for o in record.operations if edge in o.relations)
+        items = None
+        if current_contract:
+            associated = set()
+            for operation in operations:
+                associated.update(scoped_support(operation, ids))
+                if operation.kind is not GoldOperationKind.FLAG_CONFLICT:
+                    associated.update(operation.source_item_ids)
+            items = tuple(sorted(associated))
+        add(Event.RELATION_ADDED, ids, {o.operation_id for o in operations}, index=index, source_items=items)
     check(bool(events), "EVENT_DERIVATION")
     return tuple(events)

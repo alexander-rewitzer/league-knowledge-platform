@@ -10,6 +10,7 @@ import unittest
 from unittest.mock import patch
 
 import league_knowledge_platform as core
+from league_knowledge_platform.gold_events import derive_gold_events
 from league_knowledge_platform.gold_history_codec import decode_integration_record, document, encode_history
 from league_knowledge_platform.gold_history import coordinated_selector, history_path
 from league_knowledge_platform.gold_integration_input import IntegrationInspection, json_value
@@ -381,15 +382,49 @@ class BestEffortTests(unittest.TestCase):
                                   if event.event_type is core.GoldEventType.PROVENANCE_ADDED
                                   for item in event.source_item_ids}, {self.item, self.third})
 
+    def test_enrichment_event_attributes_already_represented_support_to_its_target(self):
+        incoming = source(self.item, self.other, self.third, self.last)
+        document, = BASE.documents
+        old, other = document.units
+        retained = core.GoldProvenance(incoming.reference, self.other)
+        old = replace(old, provenance=(*old.provenance, retained))
+        self.seed(core.GoldSnapshot((replace(document, units=(old, other)),)))
+        ledger = dispositions(integrated=[self.item, self.last], represented=[
+            {"item": item, "gold": [old.knowledge_id], "reason": "Gold already describes the same condition."}
+            for item in (self.other, self.third)])
+        draft = compact_create(incoming, [[self.last]], ledger)
+        draft["proposal"]["operations"].insert(0, {"kind": "ENRICH", "source_item_ids": [self.item],
+            "rationale": "Incorporate the applicable reset conditions.", "payload": {
+                "target_knowledge_id": old.knowledge_id, "resulting_unit": {
+                    "knowledge_id": old.knowledge_id, "content": old.content + " Include reset timing.",
+                    "relations": [], "additional_source_item_ids": [self.other, self.third],
+                    "existing_support_refs": []}}})
+        result, _, _ = self.run_draft(incoming, draft, prefix=[(200, envelope(structure_query()))])
+        persisted, = core.load_gold_history(self.gold).integrations
+        self.assertEqual(persisted, result.integration)
+        enriched, = (e for e in persisted.events if e.event_type is core.GoldEventType.KNOWLEDGE_ENRICHED)
+        created, = (e for e in persisted.events if e.event_type is core.GoldEventType.KNOWLEDGE_CREATED)
+        self.assertEqual(enriched.source_item_ids, (self.item, self.other, self.third))
+        self.assertEqual(created.source_item_ids, (self.last,))
+        self.assertNotIn(retained, {row.provenance for row in persisted.effects.provenance_additions})
+        with patch("league_knowledge_platform.gold_commit.load_integration_source", return_value=incoming):
+            replay = core.integrate_source_knowledge("B", gold_config=self.gold)
+        self.assertTrue(replay.reused)
+        self.assertEqual(replay.integration, persisted)
+
     def test_v5_optional_observed_support_and_claim_specific_support(self):
-        self.seed(BASE)
-        incoming = source(self.item, self.other)
+        incoming = source(self.item, self.other, self.third, self.last)
         base_doc, = BASE.documents
-        target = base_doc.units[0]
+        target, other_unit = base_doc.units
         support = target.provenance[0]
+        target = replace(target, provenance=(*target.provenance, core.GoldProvenance(incoming.reference, self.last)))
+        snapshot = core.GoldSnapshot((replace(base_doc, units=(target, other_unit)),))
+        self.seed(snapshot)
         key = "support-" + sha256(json_value(asdict(support)).encode()).hexdigest()
         draft = compact_create(incoming, [[self.item], [self.other]],
-                               dispositions(integrated=[self.item, self.other]))
+                               dispositions(integrated=[self.item, self.other, self.third], represented=[
+                                   {"item": self.last, "gold": [target.knowledge_id],
+                                    "reason": "Gold already describes the conflicting condition."}]))
         claims = []
         aliases = []
         for operation, item in zip(draft["proposal"]["operations"], (self.item, self.other)):
@@ -399,7 +434,8 @@ class BestEffortTests(unittest.TestCase):
             aliases.append(alias)
             claims.append(claim)
         claims[0]["unit"]["existing_support_refs"] = [key]
-        draft["proposal"]["operations"] = [{"kind": "FLAG_CONFLICT", "source_item_ids": [self.item, self.other],
+        claims[0]["unit"]["additional_source_item_ids"] = [self.third]
+        draft["proposal"]["operations"] = [{"kind": "FLAG_CONFLICT", "source_item_ids": [self.item, self.other, self.last],
             "rationale": "Preserve the incompatible fixture claims.", "payload": {
                 "claim_knowledge_ids": [target.knowledge_id, *aliases],
                 "new_claims": claims, "provenance_additions": [],
@@ -417,10 +453,28 @@ class BestEffortTests(unittest.TestCase):
         provenance_query = {"queries": [{"method": "get_gold_provenance",
                                          "arguments": {"knowledge_id": target.knowledge_id}}]}
         result, _, _ = self.run_draft(incoming, draft, prefix=[seed_query, (200, envelope(provenance_query))])
-        links = result.integration.coverage.integrated_links
-        self.assertCountEqual([row[0] for row in links], [self.item, self.other])
+        persisted, = core.load_gold_history(self.gold).integrations
+        self.assertEqual(persisted, result.integration)
+        links = persisted.coverage.integrated_links
+        self.assertCountEqual([row[0] for row in links], [self.item, self.other, self.third])
         self.assertEqual(len({row[2] for row in links}), 2)
-        self.assertEqual(core.load_gold_history(self.gold).integrations, (result.integration,))
+        conflict, = (e for e in persisted.events if e.event_type is core.GoldEventType.CONFLICT_FLAGGED)
+        self.assertEqual(conflict.source_item_ids, (self.item, self.other, self.third, self.last))
+        expected = {claim: (*tuple(item for item, _, target in links if target == claim), self.last)
+                    for _, _, claim in links}
+        events = {persisted.effects.relation_additions[e.effect_index].source_knowledge_id: e.source_item_ids
+                  for e in persisted.events if e.event_type is core.GoldEventType.RELATION_ADDED}
+        self.assertEqual(events, expected)
+        legacy = replace(persisted, schema_version=1, integration_contract_version=1,
+                         preparation_schema_version=1, preparation_contract_version=1, coverage=None)
+        legacy_events = derive_gold_events(legacy, snapshot, core.load_gold_snapshot(self.gold).snapshot)
+        self.assertEqual([e.source_item_ids for e in legacy_events if e.event_type in
+                          (core.GoldEventType.CONFLICT_FLAGGED, core.GoldEventType.RELATION_ADDED)],
+                         [(self.item, self.other, self.last)] * 3)
+        with patch("league_knowledge_platform.gold_commit.load_integration_source", return_value=incoming):
+            replay = core.integrate_source_knowledge("B", gold_config=self.gold)
+        self.assertTrue(replay.reused)
+        self.assertEqual(replay.integration, persisted)
 
     def test_v5_observed_topic_id_cannot_be_used_in_the_wrong_document(self):
         from test_gold_inspection import inspection_snapshot
