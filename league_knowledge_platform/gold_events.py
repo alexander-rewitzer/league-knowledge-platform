@@ -188,6 +188,14 @@ def derive_gold_events(record, base, candidate):
     after_units = {u.knowledge_id: u for d in candidate.documents for u in d.units + d.historical_units}
     changed = {u.knowledge_id for u in record.effects.units}
     events = []
+    integrated_by_target = {}
+    if record.coverage is not None:
+        for item, operation_id, target in record.coverage.integrated_links:
+            integrated_by_target.setdefault((operation_id, target), set()).add(item)
+
+    def content_sources(operation, target):
+        linked = integrated_by_target.get((operation.operation_id, target), ())
+        return tuple(sorted(set(operation.source_item_ids).union(linked)))
 
     def add(kind, ids, origins, *, index=None, survivor=None, merged=(), reason=None, source_items=None):
         ids = tuple(sorted(set(ids)))
@@ -219,10 +227,13 @@ def derive_gold_events(record, base, candidate):
             add(Event.KNOWLEDGE_CREATED, (n.knowledge_id,), (o.operation_id,), source_items=items)
         if o.kind in (GoldOperationKind.ENRICH, GoldOperationKind.REWRITE) and set(o.affected_knowledge_ids) & changed:
             add(Event.KNOWLEDGE_ENRICHED if o.kind is GoldOperationKind.ENRICH else Event.KNOWLEDGE_REWRITTEN,
-                o.affected_knowledge_ids, (o.operation_id,))
+                o.affected_knowledge_ids, (o.operation_id,),
+                source_items=content_sources(o, o.affected_knowledge_ids[0]))
         if o.kind is GoldOperationKind.MERGE:
+            items = content_sources(o, o.survivor_id)
             for retired in o.merged_ids:
-                add(Event.KNOWLEDGE_MERGED, (o.survivor_id, retired), (o.operation_id,), survivor=o.survivor_id, merged=(retired,))
+                add(Event.KNOWLEDGE_MERGED, (o.survivor_id, retired), (o.operation_id,),
+                    survivor=o.survivor_id, merged=(retired,), source_items=items)
         if o.kind is GoldOperationKind.FLAG_CONFLICT:
             add(Event.CONFLICT_FLAGGED, o.affected_knowledge_ids, (o.operation_id,), reason=o.conflict_reason)
     for index, support in enumerate(record.effects.provenance_additions):

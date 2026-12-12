@@ -342,11 +342,44 @@ class BestEffortTests(unittest.TestCase):
                          tuple((item, "op-1", old.knowledge_id) for item in (self.item, self.other)))
         self.assertEqual(record.operations[0].reused_source_item_ids, (self.other,))
         self.assertNotIn(existing, {row.provenance for row in record.effects.provenance_additions})
-        self.assertEqual(core.load_gold_history(self.gold).integrations, (record,))
+        persisted, = core.load_gold_history(self.gold).integrations
+        self.assertEqual(persisted, record)
+        enriched, = (event for event in persisted.events if event.event_type is core.GoldEventType.KNOWLEDGE_ENRICHED)
+        self.assertEqual(enriched.source_item_ids, (self.item, self.other))
         with patch("league_knowledge_platform.gold_commit.load_integration_source", return_value=incoming):
             replay = core.integrate_source_knowledge("B", gold_config=self.gold)
         self.assertTrue(replay.reused)
         self.assertEqual(replay.integration, record)
+
+    def test_content_change_events_record_optional_and_retained_source_support(self):
+        incoming = source(self.item, self.other, self.third)
+        document, = BASE.documents
+        old, retired = document.units
+        existing = core.GoldProvenance(incoming.reference, self.other)
+        old = replace(old, provenance=(*old.provenance, existing))
+        snapshot = core.GoldSnapshot((replace(document, units=(old, retired)),))
+        unit = {"knowledge_id": old.knowledge_id, "content": old.content + " Include reset timing.",
+                "relations": [], "additional_source_item_ids": [self.other, self.third], "existing_support_refs": []}
+        cases = (
+            ("REWRITE", "KNOWLEDGE_REWRITTEN", {"target_knowledge_id": old.knowledge_id, "resulting_unit": unit}),
+            ("MERGE", "KNOWLEDGE_MERGED", {"target_knowledge_ids": [old.knowledge_id, retired.knowledge_id],
+                                            "survivor_unit": unit}),
+        )
+        for kind, event_type, payload in cases:
+            with self.subTest(kind=kind), tempfile.TemporaryDirectory() as scratch:
+                self.gold = core.GoldConfig(Path(scratch) / "unseeded")
+                self.seed(snapshot)
+                draft = empty_draft(dispositions(integrated=[self.item, self.other, self.third]))
+                draft["proposal"]["operations"] = [{"kind": kind, "source_item_ids": [self.item],
+                    "rationale": "Incorporate the applicable reset conditions.", "payload": payload}]
+                result, _, _ = self.run_draft(incoming, draft, prefix=[(200, envelope(structure_query()))])
+                persisted, = core.load_gold_history(self.gold).integrations
+                self.assertEqual(persisted, result.integration)
+                content_event, = (event for event in persisted.events if event.event_type.value == event_type)
+                self.assertEqual(content_event.source_item_ids, (self.item, self.other, self.third))
+                self.assertEqual({item for event in persisted.events
+                                  if event.event_type is core.GoldEventType.PROVENANCE_ADDED
+                                  for item in event.source_item_ids}, {self.item, self.third})
 
     def test_v5_optional_observed_support_and_claim_specific_support(self):
         self.seed(BASE)

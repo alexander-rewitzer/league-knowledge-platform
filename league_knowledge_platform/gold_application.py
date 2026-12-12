@@ -130,7 +130,7 @@ def _validate_candidate_delta(plan, base, state, candidate):
 
 
 def apply_integration_plan(plan, *, base, source_reference, source_item_ids, base_reference):
-    """The caller obtains semantic PASS first. This function makes no semantic judgment."""
+    """Check a detached candidate before semantic validation. Preparation still requires all gates to pass."""
     validate_integration_plan(plan, base=base, source_reference=source_reference,
         source_item_ids=source_item_ids, base_reference=base_reference)
     units = {u.knowledge_id: u for u in validate_gold_snapshot(base).units}
