@@ -11,7 +11,9 @@ from unittest.mock import patch
 
 import league_knowledge_platform as core
 from league_knowledge_platform import _gold_filesystem as fs
-from league_knowledge_platform.gold_history import history_path
+from league_knowledge_platform.gold_commit import _source_record
+from league_knowledge_platform.gold_history import GoldHistoryReference, coordinated_selector, history_node, history_path
+from league_knowledge_platform.gold_history_codec import document as record_document, encode_history
 from league_knowledge_platform.retrieval_index import synchronize_retrieval_index, open_retrieval_index
 from league_knowledge_platform.retrieval_index_models import RetrievalIndexConfig
 from retrieval_fixtures import FakeEmbedding
@@ -268,7 +270,7 @@ class SimpleGoldTests(unittest.TestCase):
         topic, = document.topics
         member, = topic.units
         before = core.load_gold_history(self.gold)
-        invalid = ((replace(document, version=replace(document.version, document_version=7)), "GOLD_INITIAL_VERSION"),
+        invalid = ((replace(document, version=replace(document.version, document_version=7)), "GOLD_DOCUMENT_VERSION"),
                    (replace(document, topics=(replace(topic, position=5),)), "GOLD_ADDITION_POSITION"),
                    (replace(document, topics=(replace(topic, units=(replace(member, position=9),)),)),
                     "GOLD_ADDITION_POSITION"))
@@ -278,6 +280,47 @@ class SimpleGoldTests(unittest.TestCase):
                     gold_config=self.gold, bronze_config=core.BronzeConfig(self.root / "A" / "bronze"), **self.configs["A"])
             self.assertEqual(caught.exception.code, code)
             self.assertEqual(core.load_gold_history(self.gold), before)
+
+    def prepared_version_jump(self):
+        self.integrate("A", ScriptedBlocks(self.add("Existing Gold."), []))
+        prepared = self.prepare("B", ScriptedBlocks(self.add("New evidence-backed block."), []))
+        base_document, = prepared.base_snapshot.documents
+        candidate_document, = prepared.candidate_snapshot.documents
+        self.assertEqual((base_document.document_version, candidate_document.document_version), (1, 2))
+        forged = replace(candidate_document, version=replace(candidate_document.version, document_version=97))
+        return prepared, replace(prepared, candidate_snapshot=core.GoldSnapshot((forged,)))
+
+    def test_direct_commit_rejects_version_jump_in_existing_document(self):
+        prepared, forged = self.prepared_version_jump()
+        before = core.load_gold_history(self.gold)
+        bronze = core.BronzeConfig(self.root / "B" / "bronze")
+        with self.assertRaises(core.GoldHistoryError) as caught:
+            core.commit_prepared_integration(forged, gold_config=self.gold, bronze_config=bronze, **self.configs["B"])
+        self.assertEqual(caught.exception.code, "GOLD_DOCUMENT_VERSION")
+        self.assertEqual(core.load_gold_history(self.gold), before)
+
+        committed = core.commit_prepared_integration(prepared, gold_config=self.gold, bronze_config=bronze,
+                                                     **self.configs["B"])
+        self.assertEqual(core.load_gold_history(self.gold).integrations, (*before.integrations, committed.integration))
+        self.assertEqual(core.load_gold_snapshot(self.gold).snapshot, prepared.candidate_snapshot)
+
+    def test_selected_history_rejects_rehashed_version_jump(self):
+        _, forged = self.prepared_version_jump()
+        before = core.load_gold_history(self.gold)
+        target = core.stage_gold_snapshot(forged.candidate_snapshot, config=self.gold, base=forged.base_reference).reference
+        record = _source_record(forged, target, "2026-01-01T00:00:00+00:00")
+        identity = "f" * 32
+        content = encode_history(history_node(identity, before.reference, forged.base_reference, target,
+            record.base_sha256, record.candidate_sha256, record_document(record)))
+        fs.write_exclusive(history_path(self.gold, identity), content)
+        reference = GoldHistoryReference(identity, sha256(content).hexdigest())
+        selector = encode_history(coordinated_selector(target, reference))
+        fs.replace_selector(self.gold.root, selector)
+
+        with self.assertRaises(core.GoldHistoryError) as caught:
+            core.load_gold_history(self.gold)
+        self.assertEqual(caught.exception.code, "GOLD_DOCUMENT_VERSION")
+        self.assertEqual((self.gold.root / "CURRENT.json").read_bytes(), selector)
 
     def test_direct_commit_requires_exact_reuse_but_preserves_historical_duplicates(self):
         first = self.prepare("A", ScriptedBlocks(self.add("Use  a block."), []))

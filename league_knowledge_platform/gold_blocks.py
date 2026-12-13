@@ -146,6 +146,7 @@ def validate_add_reuse(before, after, source, affected, check, *, source_ids=Non
     validate_gold_snapshot(before)
     validate_gold_snapshot(after)
     validate_document_transition(before, after)
+    check(after == _versioned_candidate(after, before), "GOLD_DOCUMENT_VERSION")
     original = {d.document_id: d for d in before.documents}
     final = {d.document_id: d for d in after.documents}
     check(original.keys() <= final.keys(), "GOLD_DOCUMENT_REMOVED")
@@ -158,7 +159,6 @@ def validate_add_reuse(before, after, source, affected, check, *, source_ids=Non
         prior = original.get(doc.document_id)
         if prior is None:
             check(scopes[_document_scope(doc)] == 1, "AMBIGUOUS_GOLD_DOCUMENT")
-            check(doc.document_version == 1, "GOLD_INITIAL_VERSION")
         retained = {u.knowledge_id: u for u in prior.units} if prior else {}
         previous_topics = prior.topics if prior else ()
         existing_topics = {topic.topic_id: topic for topic in previous_topics}
