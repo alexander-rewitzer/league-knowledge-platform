@@ -1,5 +1,9 @@
 """Offline acceptance through production stage APIs with scripted semantics."""
 
+from legacy_gold_integration import prepare_gold_integration
+from legacy_gold_integration import commit_prepared_integration
+from legacy_gold_integration import integrate_source_knowledge
+
 from collections import Counter
 from dataclasses import replace
 from decimal import Decimal
@@ -19,12 +23,9 @@ from league_knowledge_platform import (
     GoldRelationKind, GoldRewritePayload, GoldStatus, SectionValidationConfig,
     SegmentationConfig, SilverConfig, SourceAuditConfig, canonical_bronze_path,
     canonical_section_knowledge_path, canonical_segmentation_path, canonical_silver_path,
-    canonical_source_knowledge_path, clean_bronze_source, commit_prepared_integration,
-    decode_bronze_artifact, decode_silver_artifact, initialize_gold_integration_store,
-    initialize_run_repository, initialize_source_catalog, integrate_source_knowledge,
-    load_gold_history, load_gold_snapshot, load_source_knowledge,
-    load_validated_section_knowledge, open_gold_inspection, prepare_gold_integration,
-    process_section_knowledge, process_source_knowledge, segment_silver_source,
+    canonical_source_knowledge_path, clean_bronze_source, decode_bronze_artifact, decode_silver_artifact, initialize_gold_integration_store,
+    initialize_run_repository, initialize_source_catalog, load_gold_history, load_gold_snapshot, load_source_knowledge,
+    load_validated_section_knowledge, open_gold_inspection, process_section_knowledge, process_source_knowledge, segment_silver_source,
     validate_silver_against_bronze,
 )
 from league_knowledge_platform import _gold_filesystem

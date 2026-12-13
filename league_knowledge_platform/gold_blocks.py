@@ -1,0 +1,213 @@
+"""Prepare additive Gold blocks using immutable section and source evidence."""
+
+from dataclasses import asdict, dataclass, field, replace
+from hashlib import sha256
+import re
+import unicodedata
+
+from .gold_application import _versioned_candidate, document_layout
+from .gold_document_models import GoldConfig, GoldDocumentLayout, GoldEntity, GoldSnapshot, GoldTopic, GoldUnitPlacement, new_topic_id
+from .gold_documents import (decode_gold_document_pair, encode_gold_document_metadata, normalize_gold_structure,
+                             render_gold_document, validate_document_transition, validate_gold_snapshot)
+from .gold_inspection import open_gold_inspection
+from .gold_integration_input import json_value
+from .gold_integration_models import IntegrationConfig, IntegrationOperationalError, require
+from .gold_models import (GoldContractError, GoldContractState, GoldDocumentVersion, GoldKnowledgeUnit,
+                          GoldProvenance, GoldSourceArtifactReference, GoldStatus, new_document_id, new_knowledge_id, _text)
+from .gold_store import GoldSnapshotReference
+from .source_audit_input import load_source_audit_input
+from .source_audit_models import SourceAuditError
+
+
+@dataclass(frozen=True, slots=True)
+class NoUsefulGoldKnowledge:
+    source_reference: GoldSourceArtifactReference
+    outcome: str = field(default="NO_USEFUL_KNOWLEDGE", init=False)
+
+
+@dataclass(frozen=True, slots=True)
+class PreparedGoldBlocks:
+    source_reference: GoldSourceArtifactReference
+    base_reference: GoldSnapshotReference
+    base_snapshot: GoldSnapshot = field(repr=False)
+    candidate_snapshot: GoldSnapshot = field(repr=False)
+    affected_knowledge_ids: tuple[str, ...]
+
+    @property
+    def would_change_gold(self):
+        return self.candidate_snapshot != self.base_snapshot
+
+
+def _normalized(text):
+    return " ".join(unicodedata.normalize("NFC", text).split())
+
+
+def _fields(value, *names):
+    require(type(value) is dict and value.keys() == set(names), "INVALID_BLOCK_SHAPE")
+
+
+def _routing_key(value):
+    _text(value)
+    name = _normalized(value).casefold()
+    if len(name) <= 80 and re.fullmatch(r"[a-z0-9][a-z0-9_-]*", name):
+        return name
+    stem = re.sub(r"[^a-z0-9]+", "-", name).strip("-")[:60].strip("-") or "label"
+    return stem + "-" + sha256(name.encode("utf-8")).hexdigest()[:16]
+
+
+def _block(value, source, allowed, observed, layouts, units):
+    _fields(value, "text", "source_item_ids", "placement")
+    text = value["text"]
+    _text(text)
+    ids = value["source_item_ids"]
+    require(type(ids) is list and bool(ids) and all(type(item) is str for item in ids)
+            and len(set(ids)) == len(ids), "INVALID_SOURCE_REFERENCES")
+    require(set(ids) <= allowed, "INVALID_SOURCE_REFERENCES")
+    provenance = {GoldProvenance(source, item) for item in ids}
+    placement = value["placement"]
+    if type(placement) is dict and "document_id" in placement:
+        _fields(placement, "document_id", "topic_id")
+        pair = placement["document_id"], placement["topic_id"]
+        require(all(type(v) is str for v in pair) and pair in observed, "UNKNOWN_GOLD_PLACEMENT")
+        layout = layouts[pair[0]]
+        topic = next(t for t in layout.topics if t.topic_id == pair[1])
+    else:
+        _fields(placement, "entity", "domain", "topic")
+        entity = placement["entity"]
+        _fields(entity, "namespace", "key", "name")
+        entity = GoldEntity(_routing_key(entity["namespace"]), _routing_key(entity["key"]), entity["name"])
+        domain, title = _routing_key(placement["domain"]), placement["topic"]
+        _text(title)
+        matches = [d for d in layouts.values() if (d.entity.namespace, d.entity.entity_key, d.domain_key)
+                   == (entity.namespace, entity.entity_key, domain)]
+        require(len(matches) <= 1, "AMBIGUOUS_GOLD_DOCUMENT")
+        layout = matches[0] if matches else GoldDocumentLayout(
+            GoldDocumentVersion(new_document_id(), 1), entity.display_name, entity, domain)
+        topics = [t for t in layout.topics if _normalized(t.title).casefold() == _normalized(title).casefold()]
+        require(len(topics) <= 1, "AMBIGUOUS_GOLD_TOPIC")
+        topic = topics[0] if topics else GoldTopic(new_topic_id(), title,
+                                                  max((t.position for t in layout.topics), default=-1) + 1)
+
+    for member in topic.units:
+        old = units[member.knowledge_id]
+        if _normalized(old.content) == _normalized(text):
+            units[old.knowledge_id] = replace(old, provenance=tuple(set(old.provenance) | provenance))
+            return old.knowledge_id
+    identity = new_knowledge_id()
+    units[identity] = GoldKnowledgeUnit(identity, text, tuple(provenance), GoldStatus.ACTIVE)
+    position = max((p.position for p in topic.units), default=-1) + 1
+    topic = replace(topic, units=(*topic.units, GoldUnitPlacement(identity, position)))
+    layouts[layout.document_id] = replace(layout, topics=(*[t for t in layout.topics if t.topic_id != topic.topic_id], topic))
+    return identity
+
+
+def validate_add_reuse(before, after, source, affected, check, *, source_ids=None):
+    """Validate the same additive boundary for prepared and persisted candidates."""
+    validate_gold_snapshot(before)
+    validate_gold_snapshot(after)
+    validate_document_transition(before, after)
+    original = {d.document_id: d for d in before.documents}
+    final = {d.document_id: d for d in after.documents}
+    check(original.keys() <= final.keys(), "GOLD_DOCUMENT_REMOVED")
+    primary = {u.knowledge_id: u for d in after.documents for u in d.units}
+    check(type(affected) is tuple and all(type(i) is str for i in affected) and bool(affected)
+          and affected == tuple(sorted(set(affected))) and set(affected) <= primary.keys(), "GOLD_AFFECTED_IDS")
+    changed = set()
+    for doc in after.documents:
+        prior = original.get(doc.document_id)
+        retained = {u.knowledge_id: u for u in prior.units} if prior else {}
+        after_units = {u.knowledge_id: u for u in doc.units}
+        check(retained.keys() <= after_units.keys(), "GOLD_UNIT_REMOVED")
+        if prior:
+            check((doc.title, doc.entity, doc.domain_key, doc.historical_units)
+                  == (prior.title, prior.entity, prior.domain_key, prior.historical_units), "GOLD_DOCUMENT_CHANGED")
+            topics = {t.topic_id: t for t in doc.topics}
+            check(tuple(t.topic_id for t in doc.topics[:len(prior.topics)]) == tuple(t.topic_id for t in prior.topics),
+                  "GOLD_PLACEMENT_CHANGED")
+            for old_topic in prior.topics:
+                new_topic = topics[old_topic.topic_id]
+                check((new_topic.title, new_topic.position) == (old_topic.title, old_topic.position)
+                      and new_topic.units[:len(old_topic.units)] == old_topic.units, "GOLD_PLACEMENT_CHANGED")
+        else:
+            check(not doc.historical_units, "GOLD_HISTORY_CHANGED")
+        for identity, unit in after_units.items():
+            old = retained.get(identity)
+            if old:
+                check(set(old.provenance) <= set(unit.provenance)
+                      and replace(unit, provenance=old.provenance) == old, "GOLD_UNIT_CHANGED")
+                added = set(unit.provenance) - set(old.provenance)
+            else:
+                check(not unit.relations, "GOLD_RELATION_CHANGED")
+                added = unit.provenance
+            if added:
+                changed.add(identity)
+                check(all(ref.source_knowledge_artifact == source for ref in added), "FOREIGN_GOLD_SUPPORT")
+    check(changed <= set(affected), "GOLD_UNACCOUNTED_CHANGE")
+    for identity in affected:
+        items = {ref.source_item_id for ref in primary[identity].provenance if ref.source_knowledge_artifact == source}
+        check(bool(items) and (source_ids is None or items <= source_ids), "GOLD_SOURCE_REFERENCE")
+
+
+def prepare_blocks(video_id, load_source, *, agent=None, gold_config=GoldConfig(),
+                   integration_config=IntegrationConfig(), **source_configs):
+    phase, section_id = "INPUT", None
+    try:
+        require(type(integration_config) is IntegrationConfig, "CONFIGURATION")
+        source = load_source(video_id, **source_configs)
+        if not source.item_ids:
+            return NoUsefulGoldKnowledge(source.reference)
+        evidence = load_source_audit_input(video_id, **{k: v for k, v in source_configs.items() if k != "config"})
+        require(evidence.provenance == source.artifact.provenance
+                and evidence.validated_sections == source.artifact.validated_sections, "SOURCE_CHANGED")
+        phase = "INSPECTION"
+        inspection = open_gold_inspection(gold_config)
+        base = inspection._loaded.snapshot
+        layouts = {d.document_id: document_layout(d) for d in base.documents}
+        units = {u.knowledge_id: u for u in validate_gold_snapshot(base).units}
+        affected = set()
+        # Use the pinned lexical inspection for bounded context. No model tool loop.
+        by_section = {}
+        for item in source.artifact.candidate.items:
+            for section in {e.section_id for e in item.evidence}:
+                by_section.setdefault(section, []).append({"id": item.item_id, "text": item.statement})
+        for section in evidence.sections:
+            section_id = section.section_id
+            items = by_section.get(section_id)
+            if not items:
+                continue
+            phase = "INSPECTION"
+            matches = inspection.search_gold(" ".join(item["text"] for item in items), limit=5, status=GoldStatus.ACTIVE)
+            topics = {(match.unit.document_id, match.unit.topic.topic_id): match.unit for match in matches.matches}
+            observation = [{"document_id": document, "topic_id": topic, "entity": asdict(view.entity),
+                            "domain": view.domain_key, "topic": view.topic.title}
+                           for (document, topic), view in topics.items()]
+            require(len(json_value(observation).encode("utf-8")) <= integration_config.max_inspection_bytes,
+                    "INSPECTION_LIMIT")
+            phase = "AGENT"
+            require(callable(getattr(agent, "propose_blocks", None)), "CONFIGURATION")
+            draft = agent.propose_blocks({"section": section.text, "items": items, "existing_gold": observation},
+                                         integration_config.agent_output_limit)
+            _fields(draft, "blocks")
+            require(type(draft["blocks"]) is list, "INVALID_BLOCK_SHAPE")
+            allowed = {item["id"] for item in items}
+            for block in draft["blocks"]:
+                affected.add(_block(block, source.reference, allowed, topics.keys(), layouts, units))
+        phase, section_id = "INPUT", None
+        require(load_source(video_id, **source_configs) == source, "SOURCE_CHANGED")
+        if not affected:
+            return NoUsefulGoldKnowledge(source.reference)
+        phase = "APPLICATION"
+        candidate = _versioned_candidate(normalize_gold_structure(
+            GoldContractState(1, 1, tuple(units.values())), tuple(layouts.values())), base)
+        ids = tuple(sorted(affected))
+        validate_add_reuse(base, candidate, source.reference, ids, require, source_ids=source.item_ids)
+        for document in candidate.documents:
+            require(decode_gold_document_pair(render_gold_document(document), encode_gold_document_metadata(document))
+                    == document, "CANDIDATE_PAIR")
+        return PreparedGoldBlocks(source.reference, inspection.reference, base, candidate, ids)
+    except SourceAuditError as error:
+        raise IntegrationOperationalError(error.kind, phase=phase, section_id=section_id) from None
+    except GoldContractError as error:
+        raise IntegrationOperationalError(error.code, phase=phase, section_id=section_id) from None
+    except OSError:
+        raise IntegrationOperationalError("FILESYSTEM", phase=phase, section_id=section_id) from None

@@ -9,6 +9,8 @@ import unittest
 from unittest.mock import patch
 
 from league_knowledge_platform import *
+from legacy_gold_integration import prepare_gold_integration, integrate_source_knowledge
+from legacy_gold_provider import DeepSeekIntegrationAgent
 from league_knowledge_platform.gold_governance import gold_operation_document
 from league_knowledge_platform.gold_integration_input import IntegrationInspection, json_value
 from gold_document_fixtures import layout, topic
@@ -146,7 +148,7 @@ class IntegrationProvenanceTests(unittest.TestCase):
                     http = SelectionHTTPAdapter([(200, envelope(draft))])
                     validator = FakeValidator()
                     with DeepSeekIntegrationAgent(api_key='offline-fixture', http_adapter=http) as agent, \
-                            patch('league_knowledge_platform.gold_integration.load_integration_source', return_value=self.request.source):
+                            patch('legacy_gold_integration.load_integration_source', return_value=self.request.source):
                         with self.assertRaises(IntegrationOperationalError) as caught:
                             prepare_gold_integration('B', agent=agent, validator=validator, gold_config=self.gold)
                     self.assertEqual((caught.exception.phase, caught.exception.rounds), ('AGENT', ()))
@@ -182,7 +184,7 @@ class IntegrationProvenanceTests(unittest.TestCase):
 
     def test_array_payload_aborts_before_validator_or_durable_success(self):
         baseline = load_gold_history(self.gold)
-        with patch('league_knowledge_platform.gold_integration.load_integration_source', return_value=self.request.source), \
+        with patch('legacy_gold_integration.load_integration_source', return_value=self.request.source), \
                 patch('league_knowledge_platform.gold_commit.load_integration_source', return_value=self.request.source):
             for call in (prepare_gold_integration, integrate_source_knowledge):
                 with self.subTest(call=call.__name__):
@@ -235,7 +237,7 @@ class IntegrationProvenanceTests(unittest.TestCase):
         http = SelectionHTTPAdapter([(200, envelope(draft))])
         validator = FakeValidator()
         with DeepSeekIntegrationAgent(api_key='offline-fixture', http_adapter=http) as agent, \
-                patch('league_knowledge_platform.gold_integration.load_integration_source', return_value=incoming):
+                patch('legacy_gold_integration.load_integration_source', return_value=incoming):
             with self.assertRaises(IntegrationOperationalError) as caught:
                 prepare_gold_integration('B', agent=agent, validator=validator, gold_config=self.gold)
         self.assertEqual((caught.exception.code, caught.exception.phase), ('SOURCE_ITEM_COVERAGE', 'PLAN'))
@@ -246,7 +248,7 @@ class IntegrationProvenanceTests(unittest.TestCase):
         http = SelectionHTTPAdapter([(200, envelope(draft))] * 3)
         validator = FakeValidator([evaluation('PROVENANCE_COMPLETENESS')] * 3)
         with DeepSeekIntegrationAgent(api_key='offline-fixture', http_adapter=http) as agent, \
-                patch('league_knowledge_platform.gold_integration.load_integration_source', return_value=self.request.source):
+                patch('legacy_gold_integration.load_integration_source', return_value=self.request.source):
             with self.assertRaises(IntegrationValidationFailed) as caught:
                 prepare_gold_integration('B', agent=agent, validator=validator, gold_config=self.gold)
         self.assertEqual(len(caught.exception.rounds), 3)
@@ -338,7 +340,7 @@ class IntegrationProvenanceTests(unittest.TestCase):
             return plan(1, operations=(bad,), source_reference=request.source.reference,
                         base_reference=request.inspection.reference)
         baseline = load_gold_history(self.gold)
-        with patch('league_knowledge_platform.gold_integration.load_integration_source', return_value=incoming), \
+        with patch('legacy_gold_integration.load_integration_source', return_value=incoming), \
                 patch('league_knowledge_platform.gold_commit.load_integration_source', return_value=incoming):
             for wrapped in (False, True):
                 validator = FakeValidator()

@@ -1,5 +1,7 @@
 """Real canonical upstream admission and zero-publication end-to-end preparation."""
 
+from legacy_gold_integration import prepare_gold_integration
+
 from dataclasses import replace
 from pathlib import Path
 import tempfile
@@ -8,7 +10,7 @@ from unittest.mock import patch
 
 from league_knowledge_platform import (
     GoldConfig, GoldSnapshot, IntegrationOperationalError, canonical_silver_path,
-    initialize_gold_store, load_gold_snapshot, prepare_gold_integration, process_source_knowledge,
+    initialize_gold_store, load_gold_snapshot, process_source_knowledge,
 )
 from league_knowledge_platform.gold_integration_input import load_integration_source
 from gold_integration_fixtures import FakeAgent, FakeValidator, real_create

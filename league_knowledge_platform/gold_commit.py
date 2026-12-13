@@ -1,6 +1,5 @@
 """Durable commit/replay of existing preparation, with one canonical selector."""
 
-from dataclasses import replace
 from datetime import datetime, timezone
 from hashlib import sha256
 from uuid import uuid4
@@ -10,21 +9,31 @@ from .gold_document_models import GoldConfig
 from .gold_store import (
     LoadedGoldSnapshot, _manifest, _read_selection, _read_selector, stage_gold_snapshot,
 )
-from .gold_integration import prepare_gold_integration, validate_prepared_integration
+from .gold_integration import prepare_gold_integration
+from .gold_application import logical_gold_hash
+from .gold_blocks import NoUsefulGoldKnowledge, PreparedGoldBlocks, validate_add_reuse
 from .gold_integration_input import load_integration_source
 from .gold_integration_models import IntegrationConfig
 from .gold_history import (
     history_errors, load_gold_history, read_selected_history, history_node, history_path, coordinated_selector,
 )
 from .gold_history_models import (
-    GoldCommitError, GoldHistoryReference, GoldIntegrationRecord, GoldRoundAudit, GoldCommitResult, check,
+    GoldCommitError, GoldHistoryReference, GoldCommitResult,
+    GoldSourceIntegrationRecord, check,
 )
 from .gold_history_codec import document, encode_history
-from .gold_events import operation_audits, derive_gold_events
 
 
 def _validate_source_match(result, source):
-    check(source.reference == result.source_reference and source.item_ids == frozenset(result.source_item_ids), "SOURCE_COMPATIBILITY")
+    check(source.reference == result.source_reference, "SOURCE_COMPATIBILITY")
+    if isinstance(result, GoldSourceIntegrationRecord):
+        check(bool(source.item_ids), "SOURCE_OUTCOME")
+        return
+    if isinstance(result, PreparedGoldBlocks):
+        validate_add_reuse(result.base_snapshot, result.candidate_snapshot, result.source_reference,
+                           result.affected_knowledge_ids, check, source_ids=source.item_ids)
+        return
+    check(source.item_ids == frozenset(result.source_item_ids), "SOURCE_COMPATIBILITY")
     check((source.artifact.outcome.value == "NO_SOURCE_KNOWLEDGE") == (result.outcome == "NO_SOURCE_KNOWLEDGE"), "SOURCE_OUTCOME")
 
 
@@ -34,24 +43,30 @@ def _source_matches(result, source_configs):
     return source
 
 
-def _reused(view, record, source):
+def _reused(view, record, source, gold_config=None):
     _validate_source_match(record, source)
+    if isinstance(record, GoldSourceIntegrationRecord):
+        _, snapshot = _manifest(gold_config, record.result_reference)
+        units = {unit.knowledge_id: unit for document in snapshot.documents for unit in document.units}
+        for identity in record.affected_knowledge_ids:
+            items = {ref.source_item_id for ref in units[identity].provenance
+                     if ref.source_knowledge_artifact == source.reference}
+            check(bool(items) and items <= source.item_ids, "GOLD_SOURCE_REFERENCE")
     return GoldCommitResult(record, view.gold_reference, view.reference, True)
 
 
-def commit_prepared_integration(result, *, gold_config=GoldConfig(), clock=None, **source_configs):
-    """Validate original in-memory55result, then commit without new semantic work.
+def _publish_prepared(result, record_builder, *, gold_config, clock, source_configs):
+    """Publish a validated prepared result without additional semantic work.
 
     History must be enabled explicitly. A successful replay returns the prior ID,
     even after legitimate later audited evolution. A new stale proposal fails.
     """
     with history_errors():
-        validate_prepared_integration(result)
         source = _source_matches(result, source_configs)
         view = load_gold_history(gold_config)
         prior = view.find_integration(result.source_reference)
         if prior is not None:
-            return _reused(view, prior, source)
+            return _reused(view, prior, source, gold_config)
         check(view.gold_reference == result.base_reference, "STALE_PREPARED_INTEGRATION")
         target = result.base_reference
         if result.would_change_gold:
@@ -65,22 +80,17 @@ def commit_prepared_integration(result, *, gold_config=GoldConfig(), clock=None,
             source = _source_matches(result, source_configs)
             prior = view.find_integration(result.source_reference)
             if prior is not None:
-                return _reused(view, prior, source)
+                return _reused(view, prior, source, gold_config)
             check(loaded.reference == result.base_reference and loaded.snapshot == result.base_snapshot,
                   "STALE_PREPARED_INTEGRATION")
             check(_manifest(gold_config, target)[1] == result.candidate_snapshot, "STAGED_GOLD")
             timestamp = datetime.now(timezone.utc) if clock is None else clock()
             if isinstance(timestamp, datetime):
                 timestamp = timestamp.isoformat()
-            record = GoldIntegrationRecord(1, 1, result.schema_version, result.integration_contract_version,
-                "integration-" + uuid4().hex, timestamp, result.source_reference, result.source_item_ids,
-                result.base_reference, target, result.base_sha256, result.candidate_sha256, result.outcome,
-                operation_audits(result), tuple(GoldRoundAudit(r.number, r.plan.metadata, r.evaluation.metadata,
-                    r.evaluation.decision) for r in result.rounds), result.context, result.effects, ())
-            record = replace(record, events=derive_gold_events(record, result.base_snapshot, result.candidate_snapshot))
+            record = record_builder(result, target, timestamp)
             identity = uuid4().hex
             content = encode_history(history_node(identity, view.reference, result.base_reference, target,
-                result.base_sha256, result.candidate_sha256, document(record)))
+                record.base_sha256, record.candidate_sha256, document(record)))
             fs.write_exclusive(history_path(gold_config, identity), content)
             reference = GoldHistoryReference(identity, sha256(content).hexdigest())
             proposed = coordinated_selector(target, reference)
@@ -102,15 +112,31 @@ def commit_prepared_integration(result, *, gold_config=GoldConfig(), clock=None,
             return GoldCommitResult(record, confirmed.gold_reference, confirmed.reference, False)
 
 
-def integrate_source_knowledge(video_id, *, gold_config=GoldConfig(), agent=None, validator=None,
-                               integration_config=IntegrationConfig(), context=(), clock=None, **source_configs):
-    """Replay before55; otherwise prepare once using existing semantic service."""
+def _source_record(result, target, timestamp):
+    return GoldSourceIntegrationRecord(2, 2, "integration-" + uuid4().hex, timestamp, result.source_reference,
+        result.base_reference, target, logical_gold_hash(result.base_snapshot), logical_gold_hash(result.candidate_snapshot),
+        "ADDED_OR_SUPPORTED" if result.would_change_gold else "REUSED_BLOCKS", result.affected_knowledge_ids)
+
+
+def commit_prepared_integration(result, *, gold_config=GoldConfig(), clock=None, **source_configs):
+    """Publish the validated additive candidate through the existing atomic selector."""
+    with history_errors():
+        check(type(result) is PreparedGoldBlocks, "PREPARED_GOLD_BLOCKS")
+        return _publish_prepared(result, _source_record, gold_config=gold_config, clock=clock, source_configs=source_configs)
+
+
+def integrate_source_knowledge(video_id, *, gold_config=GoldConfig(), agent=None,
+                               integration_config=IntegrationConfig(), clock=None, **source_configs):
+    """Return a compatible recorded success, a new durable success, or a valid empty result."""
     with history_errors():
         source = load_integration_source(video_id, **source_configs)
         view = load_gold_history(gold_config)
         prior = view.find_integration(source.reference)
         if prior is not None:
-            return _reused(view, prior, source)
-        prepared = prepare_gold_integration(video_id, agent=agent, validator=validator, gold_config=gold_config,
-            integration_config=integration_config, context=context, **source_configs)
+            return _reused(view, prior, source, gold_config)
+        prepared = prepare_gold_integration(video_id, agent=agent, gold_config=gold_config,
+                                           integration_config=integration_config, **source_configs)
+        check(prepared.source_reference == source.reference, "SOURCE_CHANGED")
+        if isinstance(prepared, NoUsefulGoldKnowledge):
+            return prepared
         return commit_prepared_integration(prepared, gold_config=gold_config, clock=clock, **source_configs)

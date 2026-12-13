@@ -50,28 +50,55 @@ def http_failure(status, content, error):
 
 
 def complete_json(session, url, body, api_key, timeout, *, read, on_http_failure,
-                  error, length_kind="INVALID_OUTPUT"):
+                  error, length_kind="INVALID_OUTPUT", detailed_errors=False):
     # Callers retain session/key lifecycle, payload projection and exception mapping.
     with session.post(url, json=body, headers={"Authorization": "Bearer " + api_key},
                       timeout=timeout, allow_redirects=False, stream=True) as response:
         content = read(response)
         if response.status_code != 200:
             on_http_failure(response.status_code, content)
-    document = strict_json(content.decode("utf-8"))
+    def decode(text, malformed_kind):
+        try:
+            return strict_json(text)
+        except ValueError:
+            if detailed_errors:
+                raise error(malformed_kind, False) from None
+            raise
+
+    def incomplete():
+        raise error("INCOMPLETE_RESPONSE" if detailed_errors else "INVALID_OUTPUT", True)
+
+    try:
+        document = decode(content.decode("utf-8"), "MALFORMED_RESPONSE_JSON")
+    except UnicodeError:
+        if detailed_errors:
+            raise error("MALFORMED_RESPONSE_JSON", False) from None
+        raise
+    if detailed_errors and (type(document) is not dict or type(document.get("choices")) is not list):
+        raise error("INVALID_RESPONSE_ENVELOPE", False)
     choices = document["choices"]
     if not isinstance(choices, list) or len(choices) != 1:
+        if detailed_errors:
+            incomplete()
         raise ValueError("Expected one completed response")
     choice = choices[0]
+    if detailed_errors and type(choice) is not dict:
+        raise error("INVALID_RESPONSE_ENVELOPE", False)
+    if detailed_errors and choice.get("finish_reason") is None:
+        incomplete()
     finish = choice["finish_reason"]
     if finish in ("aborted", "insufficient_system_resource"):
         raise error("SERVICE", True)
     if finish == "content_filter":
         raise error("PROVIDER_CONTRACT", False)
     if finish != "stop":
-        raise error(length_kind if finish == "length" else "INVALID_OUTPUT", True)
+        raise error(length_kind if finish == "length" else
+                    "INCOMPLETE_RESPONSE" if detailed_errors else "INVALID_OUTPUT", True)
+    if detailed_errors and type(choice.get("message")) is not dict:
+        incomplete()
     message = choice["message"]
     if message["role"] != "assistant" or message.get("tool_calls") or message.get("reasoning_content"):
         raise error("PROVIDER_CONTRACT", False)
-    if not isinstance(message["content"], str) or not message["content"].strip():
-        raise error("INVALID_OUTPUT", True)
-    return strict_json(message["content"]), document.get("model")
+    if not isinstance(message.get("content") if detailed_errors else message["content"], str) or not message["content"].strip():
+        incomplete()
+    return decode(message["content"], "MALFORMED_JSON"), document.get("model")

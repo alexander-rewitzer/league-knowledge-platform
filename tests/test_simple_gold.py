@@ -1,0 +1,199 @@
+"""Offline production path for evidence-backed additive Gold and replay."""
+
+from dataclasses import replace
+from hashlib import sha256
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import patch
+
+import league_knowledge_platform as core
+from league_knowledge_platform import _gold_filesystem as fs
+from league_knowledge_platform.gold_history import history_path
+from league_knowledge_platform.retrieval_index import synchronize_retrieval_index, open_retrieval_index
+from league_knowledge_platform.retrieval_index_models import RetrievalIndexConfig
+from retrieval_fixtures import FakeEmbedding
+from selection_http_fixtures import SelectionHTTPAdapter, envelope
+from test_gold_provenance import source_workspace
+
+
+def block(text, *items, placement=None):
+    return {"text": text, "source_item_ids": list(items), "placement": placement or {
+        "entity": {"namespace": "champion", "key": "ahri", "name": "Ahri"}, "domain": "gameplay", "topic": "Charm"}}
+
+
+class ScriptedBlocks:
+    def __init__(self, *steps):
+        self.steps = iter(steps)
+        self.requests = []
+
+    def propose_blocks(self, payload, _):
+        self.requests.append(payload)
+        step = next(self.steps)
+        if callable(step):
+            step = step(payload)
+        return {"blocks": step}
+
+
+class SimpleGoldTests(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        self.gold = core.GoldConfig(self.root / "gold")
+        core.initialize_gold_integration_store(self.gold)
+        self.configs = {}
+        for source in ("A", "B"):
+            self.configs[source], _, _ = source_workspace(self.root / source, source)
+
+    def integrate(self, video, agent=None):
+        return core.integrate_source_knowledge(video, agent=agent, gold_config=self.gold, **self.configs[video])
+
+    def prepare(self, video, agent):
+        return core.prepare_gold_integration(video, agent=agent, gold_config=self.gold, **self.configs[video])
+
+    def add(self, text):
+        return lambda request: [block(text, request["items"][0]["id"])]
+
+    def test_partial_two_source_reuse_reload_timestamps_and_index(self):
+        idea = "Preserve Charm against Zed and avoid wasting it during trades."
+        first_agent = ScriptedBlocks(self.add(idea), [])
+        first = self.integrate("A", first_agent)
+        self.assertIn("Avoid", first_agent.requests[0]["section"].title())
+        self.assertEqual(len(first_agent.requests), 2)
+        before = core.load_gold_snapshot(self.gold)
+        original, = before.snapshot.documents[0].units
+        self.assertEqual(original.content, idea)
+        self.assertEqual(len(original.provenance), 1)
+
+        def exact_reuse(request):
+            observed = request["existing_gold"][0]
+            placement = {key: observed[key] for key in ("document_id", "topic_id")}
+            return [block(idea, request["items"][0]["id"], placement=placement)]
+
+        second = self.integrate("B", ScriptedBlocks(exact_reuse, self.add("Trade when the opponent cannot engage.")))
+        loaded = core.load_gold_snapshot(self.gold)
+        doc, = loaded.snapshot.documents
+        self.assertEqual(doc.document_id, before.snapshot.documents[0].document_id)
+        topic, = doc.topics
+        self.assertEqual(topic.units[0].knowledge_id, original.knowledge_id)
+        updated = next(unit for unit in doc.units if unit.knowledge_id == original.knowledge_id)
+        self.assertEqual(updated.content, original.content)
+        self.assertGreater(len(updated.provenance), len(original.provenance))
+        self.assertEqual({p.source_knowledge_artifact.source_id for p in updated.provenance}, {"A", "B"})
+        self.assertIn(original.knowledge_id, second.integration.affected_knowledge_ids)
+        self.assertEqual(core.load_gold_history(self.gold).integrations, (first.integration, second.integration))
+        self.assertEqual(core.load_gold_history(self.gold).query_events(), ())
+
+        for reference in updated.provenance:
+            video = reference.source_knowledge_artifact.source_id
+            config = self.configs[video]
+            path = core.canonical_source_knowledge_path(video, config["config"])
+            self.assertEqual(sha256(path.read_bytes()).hexdigest(), reference.source_knowledge_artifact.sha256)
+            artifact = core.load_source_knowledge(video, **config)
+            evidence = next(item.evidence for item in artifact.candidate.items if item.item_id == reference.source_item_id)
+            silver = core.decode_silver_artifact(core.canonical_silver_path(video, config["silver_config"]).read_bytes())
+            timed = {segment["source_index"]: segment["start_seconds"] for segment in silver["transcript"]["segments"]}
+            self.assertEqual(timed[evidence[0].spans[0].first_source_index], "0")
+
+        verified = self.integrate("A")
+        self.assertTrue(verified.reused)
+        self.assertEqual(verified.integration, first.integration)
+        self.assertEqual(verified.gold_reference, loaded.reference)
+        self.assertEqual(core.build_knowledge_catalog(loaded).snapshot_reference, loaded.reference)
+        index_config = RetrievalIndexConfig(self.root / "index.sqlite3")
+        embedding = FakeEmbedding()
+        core.rebuild_retrieval_index(embedding, gold_config=self.gold, index_config=index_config)
+        self.assertEqual(synchronize_retrieval_index(embedding, gold_config=self.gold, index_config=index_config).snapshot_reference,
+                         loaded.reference)
+        self.assertEqual(open_retrieval_index(loaded, embedding, index_config=index_config).snapshot_reference, loaded.reference)
+
+    def test_later_section_failure_has_no_gold_or_history_and_is_actionable(self):
+        before = core.load_gold_history(self.gold)
+        drafts = ((lambda request: [block("Unsupported reference.", "source-item-999999")], "INVALID_SOURCE_REFERENCES"),
+                  ([{"unexpected": "private"}], "INVALID_BLOCK_SHAPE"),
+                  (lambda request: [block("Invented target", request["items"][0]["id"],
+                                          placement={"document_id": "bad", "topic_id": "bad"})],
+                   "UNKNOWN_GOLD_PLACEMENT"))
+        for bad, code in drafts:
+            with self.subTest(code=code), self.assertRaises(core.GoldHistoryError) as caught:
+                self.integrate("A", ScriptedBlocks(self.add("Useful first block."), bad))
+            self.assertEqual((caught.exception.code, caught.exception.phase, caught.exception.section_id),
+                             (code, "AGENT", "section-000002"))
+            self.assertEqual(core.load_gold_history(self.gold), before)
+        result = self.integrate("A", ScriptedBlocks([], []))
+        self.assertIsInstance(result, core.NoUsefulGoldKnowledge)
+        self.assertEqual(result.outcome, "NO_USEFUL_KNOWLEDGE")
+        self.assertEqual(core.load_gold_history(self.gold), before)
+
+    def test_stale_and_atomic_failure_leave_selected_history_intact(self):
+        stale = self.prepare("B", ScriptedBlocks(self.add("A block prepared against old Gold."), []))
+        first = self.integrate("A", ScriptedBlocks(self.add("A block committed first."), []))
+        before = core.load_gold_history(self.gold)
+        with self.assertRaises(core.GoldHistoryError) as caught:
+            core.commit_prepared_integration(stale, gold_config=self.gold, **self.configs["B"])
+        self.assertEqual(caught.exception.code, "STALE_PREPARED_INTEGRATION")
+        fresh = self.prepare("B", ScriptedBlocks(self.add("A later block."), []))
+        with patch.object(fs, "replace_selector", side_effect=OSError), self.assertRaises(core.GoldHistoryError):
+            core.commit_prepared_integration(fresh, gold_config=self.gold, **self.configs["B"])
+        self.assertEqual(core.load_gold_history(self.gold), before)
+        self.assertEqual(before.integrations, (first.integration,))
+        core.commit_prepared_integration(fresh, gold_config=self.gold, **self.configs["B"])
+        self.assertEqual(len(core.load_gold_history(self.gold).integrations), 2)
+
+    def test_useful_exact_reuse_without_mutation_and_gold_rename_rejected(self):
+        prepared = self.prepare("A", ScriptedBlocks(self.add("A grounded block."), []))
+        document, = prepared.candidate_snapshot.documents
+        invalid = replace(prepared, candidate_snapshot=core.GoldSnapshot((replace(document, title="Injected rename"),)))
+        # A newly allocated document may have a meaningful title. Check mutation
+        # against a base where existing organization is already canonical.
+        independent = core.GoldConfig(self.root / "seeded")
+        base = core.initialize_gold_store(independent)
+        staged = core.stage_gold_snapshot(prepared.candidate_snapshot, config=independent, base=base)
+        reference = core.publish_gold_snapshot(staged, config=independent, expected_base=base)
+        core.enable_gold_integration_history(independent)
+        renamed = replace(invalid.candidate_snapshot.documents[0],
+                          version=replace(document.version, document_version=2))
+        replay_candidate = replace(prepared, base_reference=reference, base_snapshot=prepared.candidate_snapshot,
+                                   candidate_snapshot=core.GoldSnapshot((renamed,)))
+        with self.assertRaises(core.GoldHistoryError) as caught:
+            core.commit_prepared_integration(replay_candidate, gold_config=independent, **self.configs["A"])
+        self.assertEqual(caught.exception.code, "GOLD_DOCUMENT_CHANGED")
+        reused = core.integrate_source_knowledge("A", gold_config=independent,
+            agent=ScriptedBlocks(self.add("A grounded block."), []), **self.configs["A"])
+        self.assertFalse(reused.reused)
+        self.assertEqual(reused.integration.outcome, "REUSED_BLOCKS")
+        self.assertEqual(reused.gold_reference, reference)
+        self.assertEqual(core.load_gold_history(independent).integrations, (reused.integration,))
+
+    def test_future_reader_keeps_original_v1_bytes_and_events(self):
+        from legacy_gold_integration import integrate_source_knowledge as _integrate_legacy_source
+        from gold_integration_fixtures import FakeAgent, FakeValidator, real_create
+        old = _integrate_legacy_source("A", agent=FakeAgent([real_create]), validator=FakeValidator(),
+                                       gold_config=self.gold, **self.configs["A"])
+        old_file = history_path(self.gold, old.history_reference.commit_id)
+        old_bytes = old_file.read_bytes()
+        new = self.integrate("B", ScriptedBlocks(self.add("A modern contribution."), []))
+        view = core.load_gold_history(self.gold)
+        self.assertEqual(view.integrations, (old.integration, new.integration))
+        self.assertEqual(view.query_events(), old.integration.events)
+        self.assertEqual(old_file.read_bytes(), old_bytes)
+        self.assertEqual(self.integrate("A").integration, old.integration)
+
+
+class SimpleGoldHTTPTests(unittest.TestCase):
+    def test_strict_envelope_and_sanitized_errors(self):
+        class BadContent:
+            data = envelope({})
+            data["choices"][0]["message"]["content"] = "{invalid-private"
+
+        payload = {"section": "fixture", "items": [], "existing_gold": []}
+        for response, code in ((BadContent.data, "MALFORMED_JSON"), (envelope({}, finish="length"), "OUTPUT_TRUNCATED"),
+                               ({"choices": []}, "INCOMPLETE_RESPONSE"), ({"choices": {}}, "INVALID_RESPONSE_ENVELOPE")):
+            http = SelectionHTTPAdapter([(200, response)])
+            with self.subTest(code=code), core.DeepSeekIntegrationAgent(api_key="fixture", http_adapter=http) as agent:
+                with self.assertRaises(core.IntegrationOperationalError) as caught:
+                    agent.propose_blocks(payload, 200)
+                self.assertEqual(caught.exception.code, code)
+                self.assertNotIn("invalid-private", str(caught.exception))
+                self.assertEqual(len(http.calls), 1)

@@ -1,5 +1,9 @@
 """Offline durable integration, exact replay, events and single-selector recovery."""
 
+from legacy_gold_integration import prepare_gold_integration
+from legacy_gold_integration import commit_prepared_integration
+from legacy_gold_integration import integrate_source_knowledge
+
 from contextlib import ExitStack, contextmanager
 from dataclasses import replace
 from hashlib import sha256
@@ -14,10 +18,8 @@ from unittest.mock import patch
 
 from league_knowledge_platform import (
     GoldConfig, GoldSnapshot, GoldHistoryError, GoldHistoryCompatibilityError,
-    GoldEventType, commit_prepared_integration, integrate_source_knowledge,
-    initialize_gold_store, initialize_gold_integration_store, enable_gold_integration_history,
-    load_gold_snapshot, load_gold_history, prepare_gold_integration,
-    publish_gold_snapshot, stage_gold_snapshot, process_source_knowledge,
+    GoldEventType, initialize_gold_store, initialize_gold_integration_store, enable_gold_integration_history,
+    load_gold_snapshot, load_gold_history, publish_gold_snapshot, stage_gold_snapshot, process_source_knowledge,
     GoldNoChangePayload, GoldOperationKind, GoldStatus, GoldProvenanceAddition,
     GoldFlagConflictPayload, GoldNewUnitIntent, GoldRelation, GoldRelationIntent, GoldRelationKind,
 )
@@ -44,8 +46,8 @@ class CommitTests(unittest.TestCase):
         self.base = publish_gold_snapshot(staged, config=self.gold, expected_base=ref)
         enable_gold_integration_history(self.gold)
         self.source = source()
-        for name in ('gold_integration', 'gold_commit'):
-            loader = patch('league_knowledge_platform.' + name + '.load_integration_source', return_value=self.source)
+        for name in ('legacy_gold_integration', 'league_knowledge_platform.gold_commit'):
+            loader = patch(name + '.load_integration_source', return_value=self.source)
             loader.start()
             self.addCleanup(loader.stop)
 
@@ -121,7 +123,7 @@ class CommitTests(unittest.TestCase):
         prepared = self.prepare(1)
         first = self.commit(prepared)
         before = self.files()
-        with patch('league_knowledge_platform.gold_commit.prepare_gold_integration', side_effect=AssertionError), \
+        with patch('legacy_gold_integration.prepare_gold_integration', side_effect=AssertionError), \
                 patch.object(fs, 'write_exclusive', side_effect=AssertionError), \
                 patch('sqlite3.connect', side_effect=AssertionError), \
                 patch('socket.create_connection', side_effect=AssertionError):
@@ -148,7 +150,7 @@ class CommitTests(unittest.TestCase):
             refs = tuple(replace(p, source_knowledge_artifact=request.source.reference) for p in examples()[0].source_refs)
             return plan(operations=(replace(examples()[0], source_refs=refs),),
                         base_reference=request.inspection.reference, source_reference=request.source.reference)
-        with patch('league_knowledge_platform.gold_integration.load_integration_source', return_value=other_source):
+        with patch('legacy_gold_integration.load_integration_source', return_value=other_source):
             stale = self.prepare(other_plan)
         first = self.commit(old)
         with patch('league_knowledge_platform.gold_commit.load_integration_source', return_value=other_source):
@@ -166,7 +168,7 @@ class CommitTests(unittest.TestCase):
             refs = tuple(replace(p, source_knowledge_artifact=request.source.reference) for p in examples()[0].source_refs)
             return plan(operations=(replace(examples()[0], source_refs=refs),),
                         base_reference=request.inspection.reference, source_reference=request.source.reference)
-        with patch('league_knowledge_platform.gold_integration.load_integration_source', return_value=other_source), \
+        with patch('legacy_gold_integration.load_integration_source', return_value=other_source), \
                 patch('league_knowledge_platform.gold_commit.load_integration_source', return_value=other_source):
             second = self.commit(self.prepare(other_plan))
         current = load_gold_history(self.gold)
@@ -201,7 +203,7 @@ class CommitTests(unittest.TestCase):
             op = replace(op, source_refs=refs, payload=replace(op.payload, new_unit=replace(op.payload.new_unit,
                 unit=replace(op.payload.new_unit.unit, provenance=refs))))
             return plan(1, operations=(op,), base_reference=request.inspection.reference, source_reference=request.source.reference)
-        with patch('league_knowledge_platform.gold_integration.load_integration_source', return_value=other), \
+        with patch('legacy_gold_integration.load_integration_source', return_value=other), \
                 patch('league_knowledge_platform.gold_commit.load_integration_source', return_value=other):
             self.commit(self.prepare(create))
         replay = integrate_source_knowledge('B', gold_config=self.gold)
@@ -239,7 +241,7 @@ class CommitTests(unittest.TestCase):
             op = replace(examples()[2], source_refs=refs, payload=replace(examples()[2].payload,
                 resulting_unit=replace(examples()[2].payload.resulting_unit, provenance=support)))
             return plan(operations=(op,), base_reference=request.inspection.reference, source_reference=request.source.reference)
-        with patch('league_knowledge_platform.gold_integration.load_integration_source', return_value=other_source):
+        with patch('legacy_gold_integration.load_integration_source', return_value=other_source):
             other = self.prepare(enrich)
         original = fs.publication_guard
         @contextmanager
@@ -282,7 +284,7 @@ class CommitTests(unittest.TestCase):
         def propose(request):
             return plan(operations=(op,), layouts=(layout(topics=(topic(ids=(1,2,3,4)),)),),
                         base_reference=request.inspection.reference, source_reference=request.source.reference)
-        with patch('league_knowledge_platform.gold_integration.load_integration_source', return_value=self.source), \
+        with patch('legacy_gold_integration.load_integration_source', return_value=self.source), \
                 patch('league_knowledge_platform.gold_commit.load_integration_source', return_value=self.source):
             record = self.commit(self.prepare(propose)).integration
         created = {e.affected_knowledge_ids[0]: e for e in record.events
@@ -343,7 +345,7 @@ class CommitTests(unittest.TestCase):
         def propose(request):
             return plan(1, operations=(create, covered), base_reference=request.inspection.reference,
                         source_reference=request.source.reference)
-        with patch('league_knowledge_platform.gold_integration.load_integration_source', return_value=incoming), \
+        with patch('legacy_gold_integration.load_integration_source', return_value=incoming), \
                 patch('league_knowledge_platform.gold_commit.load_integration_source', return_value=incoming):
             prepared = self.prepare(propose)
             record = self.commit(prepared).integration
@@ -405,7 +407,9 @@ class CommitTests(unittest.TestCase):
 import os, sys
 from pathlib import Path
 from unittest.mock import patch
-from league_knowledge_platform import GoldConfig, prepare_gold_integration, commit_prepared_integration
+from league_knowledge_platform import GoldConfig
+from legacy_gold_integration import prepare_gold_integration
+from legacy_gold_integration import commit_prepared_integration
 from league_knowledge_platform import _gold_filesystem as fs
 from gold_integration_fixtures import source, FakeAgent, FakeValidator
 gold=GoldConfig(Path(sys.argv[1]))
@@ -413,7 +417,7 @@ original=fs.replace_selector
 def crash(root,content):
     if sys.argv[2]=='after': original(root,content)
     os._exit(73)
-with patch('league_knowledge_platform.gold_integration.load_integration_source',return_value=source()), patch('league_knowledge_platform.gold_commit.load_integration_source',return_value=source()):
+with patch('legacy_gold_integration.load_integration_source',return_value=source()), patch('league_knowledge_platform.gold_commit.load_integration_source',return_value=source()):
     prepared=prepare_gold_integration('B',agent=FakeAgent([1]),validator=FakeValidator(),gold_config=gold)
     with patch.object(fs,'replace_selector',crash): commit_prepared_integration(prepared,gold_config=gold)
 '''
@@ -430,7 +434,7 @@ with patch('league_knowledge_platform.gold_integration.load_integration_source',
             view = load_gold_history(gold)
             self.assertEqual(len(view.integrations), int(phase == 'after'))
             if phase == 'after':
-                with patch('league_knowledge_platform.gold_commit.prepare_gold_integration', side_effect=AssertionError):
+                with patch('legacy_gold_integration.prepare_gold_integration', side_effect=AssertionError):
                     replay = integrate_source_knowledge('B', gold_config=gold)
                 self.assertTrue(replay.reused)
             else:

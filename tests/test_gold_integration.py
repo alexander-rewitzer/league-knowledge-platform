@@ -1,5 +1,7 @@
 """Service rounds, pinned bounded inspection, pure prepared results and guarded I/O."""
 
+from legacy_gold_integration import prepare_gold_integration, validate_prepared_integration
+
 from contextlib import ExitStack
 from dataclasses import FrozenInstanceError, replace, fields
 from pathlib import Path
@@ -10,8 +12,7 @@ from unittest.mock import patch
 from league_knowledge_platform import (
     GoldConfig, GoldContractError, GoldSnapshot, GoldStatus, IntegrationConfig, IntegrationError,
     IntegrationGate, IntegrationOperationalError, IntegrationValidationFailed, IntegrationVerdict,
-    SourceKnowledgeOutcome, initialize_gold_store, load_gold_snapshot, prepare_gold_integration,
-    publish_gold_snapshot, stage_gold_snapshot, validate_prepared_integration,
+    SourceKnowledgeOutcome, initialize_gold_store, load_gold_snapshot, publish_gold_snapshot, stage_gold_snapshot,
 )
 from league_knowledge_platform import _gold_filesystem as fs
 from league_knowledge_platform.gold_integration_input import IntegrationInspection
@@ -30,7 +31,7 @@ class PreparationTests(unittest.TestCase):
         self.reference=publish_gold_snapshot(stage,config=self.gold,expected_base=base)
         self.source=source()
         self.agent,self.validator=FakeAgent(),FakeValidator()
-        self.loader=patch('league_knowledge_platform.gold_integration.load_integration_source',return_value=self.source)
+        self.loader=patch('legacy_gold_integration.load_integration_source',return_value=self.source)
         self.source_loader=self.loader.start();self.addCleanup(self.loader.stop)
 
     def run_prepare(self,**kwargs):

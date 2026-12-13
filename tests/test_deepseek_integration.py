@@ -1,5 +1,7 @@
 """Synthetic HTTP exchanges for independent preparation and validation adapters."""
 
+from legacy_gold_integration import prepare_gold_integration
+
 from dataclasses import asdict, replace
 from hashlib import sha256
 import json
@@ -9,6 +11,8 @@ import unittest
 from unittest.mock import patch
 
 from league_knowledge_platform import *
+from legacy_gold_integration import prepare_gold_integration
+from legacy_gold_provider import DeepSeekIntegrationAgent, DeepSeekIntegrationValidator
 from league_knowledge_platform.gold_integration_input import IntegrationInspection
 from league_knowledge_platform.gold_integration_codec import evaluation_document, plan_document
 from gold_integration_fixtures import BASE, META, source, plan, evaluation
@@ -123,7 +127,7 @@ class DeepSeekIntegrationTests(unittest.TestCase):
                 bad['queries'].extend(structure_query()['queries'])
                 agent, http = self.adapter(DeepSeekIntegrationAgent, [(200, envelope(bad))])
                 validator, validation_http = self.adapter(DeepSeekIntegrationValidator, [])
-                with patch('league_knowledge_platform.gold_integration.load_integration_source', return_value=incoming):
+                with patch('legacy_gold_integration.load_integration_source', return_value=incoming):
                     with self.assertRaises(IntegrationOperationalError) as caught:
                         prepare_gold_integration(incoming.reference.source_id, gold_config=gold, agent=agent,
                                                  validator=validator)
@@ -307,7 +311,7 @@ class DeepSeekIntegrationTests(unittest.TestCase):
                             'provenance_additions': [], 'conflict_reason': 'Incompatible conditions.'}
         agent, _ = self.adapter(DeepSeekIntegrationAgent, [(200, envelope(structure_query())), (200, envelope(draft))])
         validator, _ = self.adapter(DeepSeekIntegrationValidator, [(200, envelope(evaluation_document(evaluation())))])
-        with patch('league_knowledge_platform.gold_integration.load_integration_source', return_value=incoming):
+        with patch('legacy_gold_integration.load_integration_source', return_value=incoming):
             result = prepare_gold_integration(incoming.reference.source_id, gold_config=self.gold,
                                               agent=agent, validator=validator)
         payload = result.plan.operations[0].payload
@@ -326,7 +330,7 @@ class DeepSeekIntegrationTests(unittest.TestCase):
         agent, http = self.adapter(DeepSeekIntegrationAgent, [(200, envelope(structure_query())), (200, envelope(draft))])
         validator, validation_http = self.adapter(DeepSeekIntegrationValidator,
                                                   [(200, envelope(evaluation_document(evaluation())))])
-        with patch('league_knowledge_platform.gold_integration.load_integration_source', return_value=incoming):
+        with patch('legacy_gold_integration.load_integration_source', return_value=incoming):
             result = prepare_gold_integration(incoming.reference.source_id, gold_config=gold,
                                               agent=agent, validator=validator)
         self.assertFalse(request_payload(http, 0)['gold_has_documents'])
@@ -351,7 +355,7 @@ class DeepSeekIntegrationTests(unittest.TestCase):
             with self.subTest(group=group):
                 agent, _ = self.adapter(DeepSeekIntegrationAgent, [(200, envelope(create_draft(incoming, [group])))])
                 validator, validation_http = self.adapter(DeepSeekIntegrationValidator, [])
-                with patch('league_knowledge_platform.gold_integration.load_integration_source', return_value=incoming):
+                with patch('legacy_gold_integration.load_integration_source', return_value=incoming):
                     with self.assertRaises(IntegrationOperationalError) as caught:
                         prepare_gold_integration(incoming.reference.source_id, gold_config=self.gold,
                                                  agent=agent, validator=validator)
