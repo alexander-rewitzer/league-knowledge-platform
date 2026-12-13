@@ -2,7 +2,11 @@
 
 **Status:** Accepted
 
-## Context
+## Current successful record contract
+
+The selector and staging decision remains current. New add/reuse commits retain the exact source hash, integration identity, base and result references and affected Gold IDs in the selected history. A valid no-useful result creates no successful record. The original operation and event contract below applies to historical records.
+
+## Original decision context
 
 The separate preparation boundary returns validated candidate Gold in memory. Publishing it without complete durable audit would leave no reliable successful identity, replay protection or evidence for literal no-mutation success. Existing document storage already provides immutable staging and atomic local selection.
 

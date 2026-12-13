@@ -5,6 +5,7 @@ from hashlib import sha256
 import re
 import unicodedata
 
+from .bronze import BronzeContractError, canonical_bronze_path, decode_bronze_artifact
 from .gold_application import _versioned_candidate, document_layout
 from .gold_document_models import GoldConfig, GoldDocumentLayout, GoldEntity, GoldSnapshot, GoldTopic, GoldUnitPlacement, new_topic_id
 from .gold_documents import (decode_gold_document_pair, encode_gold_document_metadata, normalize_gold_structure,
@@ -15,7 +16,8 @@ from .gold_integration_models import IntegrationConfig, IntegrationOperationalEr
 from .gold_models import (GoldContractError, GoldContractState, GoldDocumentVersion, GoldKnowledgeUnit,
                           GoldProvenance, GoldSourceArtifactReference, GoldStatus, new_document_id, new_knowledge_id, _text)
 from .gold_store import GoldSnapshotReference
-from .source_audit_input import load_source_audit_input
+from .silver import DEFAULT_SILVER_CONFIG, SilverError, canonical_silver_path, decode_silver_artifact, validate_silver_against_bronze
+from .source_audit_input import load_source_audit_input, read_source_file, resolved_source_path
 from .source_audit_models import SourceAuditError
 
 
@@ -148,7 +150,28 @@ def validate_add_reuse(before, after, source, affected, check, *, source_ids=Non
         check(bool(items) and (source_ids is None or items <= source_ids), "GOLD_SOURCE_REFERENCE")
 
 
-def prepare_blocks(video_id, load_source, *, agent=None, gold_config=GoldConfig(),
+def verify_bronze_lineage(source, bronze_config, silver_config=DEFAULT_SILVER_CONFIG):
+    """Verify the existing original bytes and timings. Never reacquire or clean."""
+    video_id = source.reference.source_id
+    provenance = source.artifact.provenance
+    bronze_path = canonical_bronze_path(video_id, bronze_config)
+    silver_path = canonical_silver_path(video_id, silver_config)
+    try:
+        bronze = read_source_file(bronze_path, bronze_config.root)
+        silver = read_source_file(silver_path, silver_config.root)
+        expected = ((bronze_path, bronze_config.root, bronze, provenance.bronze),
+                    (silver_path, silver_config.root, silver, provenance.silver))
+        for path, root, content, reference in expected:
+            if (path.relative_to(resolved_source_path(root)).as_posix() != reference.relative_path
+                    or sha256(content).hexdigest() != reference.sha256):
+                raise IntegrationOperationalError("INPUT_EVIDENCE_CHANGED", phase="INPUT")
+        validate_silver_against_bronze(decode_silver_artifact(silver), decode_bronze_artifact(bronze),
+                                      bronze_sha256=provenance.bronze.sha256)
+    except (OSError, SourceAuditError, SilverError, BronzeContractError):
+        raise IntegrationOperationalError("BRONZE_LINEAGE", phase="INPUT") from None
+
+
+def prepare_blocks(video_id, load_source, *, bronze_config, agent=None, gold_config=GoldConfig(),
                    integration_config=IntegrationConfig(), **source_configs):
     phase, section_id = "INPUT", None
     try:
@@ -156,6 +179,7 @@ def prepare_blocks(video_id, load_source, *, agent=None, gold_config=GoldConfig(
         source = load_source(video_id, **source_configs)
         if not source.item_ids:
             return NoUsefulGoldKnowledge(source.reference)
+        verify_bronze_lineage(source, bronze_config, source_configs.get("silver_config", DEFAULT_SILVER_CONFIG))
         evidence = load_source_audit_input(video_id, **{k: v for k, v in source_configs.items() if k != "config"})
         require(evidence.provenance == source.artifact.provenance
                 and evidence.validated_sections == source.artifact.validated_sections, "SOURCE_CHANGED")
@@ -177,10 +201,14 @@ def prepare_blocks(video_id, load_source, *, agent=None, gold_config=GoldConfig(
                 continue
             phase = "INSPECTION"
             matches = inspection.search_gold(" ".join(item["text"] for item in items), limit=5, status=GoldStatus.ACTIVE)
-            topics = {(match.unit.document_id, match.unit.topic.topic_id): match.unit for match in matches.matches}
-            observation = [{"document_id": document, "topic_id": topic, "entity": asdict(view.entity),
-                            "domain": view.domain_key, "topic": view.topic.title}
-                           for (document, topic), view in topics.items()]
+            observed = set()
+            observation = []
+            for match in matches.matches:
+                view = match.unit
+                observed.add((view.document_id, view.topic.topic_id))
+                observation.append({"document_id": view.document_id, "topic_id": view.topic.topic_id,
+                                    "entity": asdict(view.entity), "domain": view.domain_key,
+                                    "topic": view.topic.title, "text": view.unit.content})
             require(len(json_value(observation).encode("utf-8")) <= integration_config.max_inspection_bytes,
                     "INSPECTION_LIMIT")
             phase = "AGENT"
@@ -191,7 +219,7 @@ def prepare_blocks(video_id, load_source, *, agent=None, gold_config=GoldConfig(
             require(type(draft["blocks"]) is list, "INVALID_BLOCK_SHAPE")
             allowed = {item["id"] for item in items}
             for block in draft["blocks"]:
-                affected.add(_block(block, source.reference, allowed, topics.keys(), layouts, units))
+                affected.add(_block(block, source.reference, allowed, observed, layouts, units))
         phase, section_id = "INPUT", None
         require(load_source(video_id, **source_configs) == source, "SOURCE_CHANGED")
         if not affected:

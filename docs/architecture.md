@@ -91,10 +91,8 @@ flowchart TD
     AU --> SK["Canonical SourceKnowledgeArtifact"]
     NS -. "Explicit empty-source audit" .-> AU
     SK --> K["Read-only Existing-Knowledge Inspection"]
-    K --> I["Integration Agent: complete plan"]
-    I --> A["Eight-gate Integration Validator"]
-    A -- "Needs correction" --> I
-    A -- "Eight PASS" --> W["Deterministic candidate Gold construction"]
+    K --> I["Propose contextual blocks with evidence"]
+    I --> W["Validate references and build an add/reuse candidate"]
     W --> P["Noncanonical prepared result bound to X"]
     P --> C["Durable commit: exact-base check and history"]
     C --> G["Updated Canonical Gold Knowledge"]
@@ -233,7 +231,7 @@ flowchart TD
 
 Selector version 2 is explicitly enabled, with an exact version-1 selector backup and an event-free baseline; reads never migrate a store. One selector selects immutable Gold plus a hash-linked append-only history head, avoiding a second independent commit pointer. Legacy standalone publication refuses coordinated mode. Gold manifest/document versions remain unchanged, and the preparation contract remains transient. No-op success selects new history without manufacturing Gold/document changes.
 
-Successful records retain exact source/base/result hashes, minimal accepted-operation audit facts, complete item accounting, affected-unit/document effects and applicable round/run metadata. They retain no transcripts, rejected plans or raw provider responses. Events derive deterministically from these validated effects; required structure is attributable to accepted operation events, never a new structural operation/event. The selected chain is fully validated against immutable historical Gold before reads/replay succeed. Unselected files are not promoted. A stale result fails, and a recorded success inconsistent with current history/Gold is an integrity error, not permission to reintegrate. See [ADR 017](adr/017-durable-gold-integration.md).
+Current records retain exact source/base/result references and hashes, a durable integration identity, outcome and the affected Gold IDs. Historical records and detailed events retain their original format. Neither version stores transcripts or raw provider responses. The selected chain is fully validated against immutable historical Gold before reads/replay succeed. Unselected files are not promoted. A stale result fails, and a recorded success inconsistent with current history/Gold is an integrity error, not permission to reintegrate. See [ADR 017](adr/017-durable-gold-integration.md).
 
 ## Local state and retrieval boundary
 
@@ -285,7 +283,7 @@ The primary experiments ask whether the complete system improves **answer qualit
 | RQ2 — Agentic Preparation vs. Fixed-Size Chunking | Same frozen source corpus/questions, comparable query-agent logic and preferably the same foundation model. | Compare the complete prepared-system treatment with conventional transcript chunking and indexing/retrieval. The prepared Knowledge Catalog remains part of the treatment; baseline Catalog parity or a Catalog-removal ablation is not required. |
 | RQ3 — Custom vs. Generic Preparation Harness | Conditional follow-up only if RQ1/RQ2 show a meaningful advantage. Hermes is a candidate, not a dependency. | Deferred: no generic-harness planning or implementation in the current phase. |
 
-Primary dimensions are **correctness, completeness, groundedness/evidence support, end-to-end query latency including p50/p95, and quality–latency trade-offs**. Query-time Catalog/context preparation is included where incurred. Retrieval calls, LLM calls and evidence coverage are explanatory. Cost and offline preparation efficiency are not primary research objectives; existing cost observability and raw knowledge-change requirements remain intact.
+Primary dimensions are **correctness, completeness, groundedness/evidence support, end-to-end query latency including p50/p95, and quality–latency trade-offs**. Query-time Catalog/context preparation is included where incurred. Retrieval calls, LLM calls and evidence coverage are explanatory. Cost and offline preparation efficiency are not primary research objectives; existing query cost observability remains available, and cumulative corpus checkpoints can support optional analysis.
 
 An optional **Knowledge Accumulation** analysis within RQ2 may compare matched cumulative corpus checkpoints from a fixed documented source order. Both systems receive exactly the same cumulative sources and comparable evaluations, including a stable question subset whose required source evidence exists at every compared checkpoint. This helps separate additional coverage from integration effects; source ordering and evaluation leakage must be controlled. Unit/chunk counts and evidence coverage are explanatory, not quality guarantees.
 

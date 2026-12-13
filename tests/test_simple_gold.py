@@ -3,6 +3,8 @@
 from dataclasses import replace
 from hashlib import sha256
 from pathlib import Path
+import subprocess
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -47,10 +49,12 @@ class SimpleGoldTests(unittest.TestCase):
             self.configs[source], _, _ = source_workspace(self.root / source, source)
 
     def integrate(self, video, agent=None):
-        return core.integrate_source_knowledge(video, agent=agent, gold_config=self.gold, **self.configs[video])
+        return core.integrate_source_knowledge(video, agent=agent, gold_config=self.gold,
+                                               bronze_config=core.BronzeConfig(self.root / video / "bronze"), **self.configs[video])
 
     def prepare(self, video, agent):
-        return core.prepare_gold_integration(video, agent=agent, gold_config=self.gold, **self.configs[video])
+        return core.prepare_gold_integration(video, agent=agent, gold_config=self.gold,
+                                             bronze_config=core.BronzeConfig(self.root / video / "bronze"), **self.configs[video])
 
     def add(self, text):
         return lambda request: [block(text, request["items"][0]["id"])]
@@ -69,7 +73,7 @@ class SimpleGoldTests(unittest.TestCase):
         def exact_reuse(request):
             observed = request["existing_gold"][0]
             placement = {key: observed[key] for key in ("document_id", "topic_id")}
-            return [block(idea, request["items"][0]["id"], placement=placement)]
+            return [block(observed["text"], request["items"][0]["id"], placement=placement)]
 
         second = self.integrate("B", ScriptedBlocks(exact_reuse, self.add("Trade when the opponent cannot engage.")))
         loaded = core.load_gold_snapshot(self.gold)
@@ -131,14 +135,14 @@ class SimpleGoldTests(unittest.TestCase):
         first = self.integrate("A", ScriptedBlocks(self.add("A block committed first."), []))
         before = core.load_gold_history(self.gold)
         with self.assertRaises(core.GoldHistoryError) as caught:
-            core.commit_prepared_integration(stale, gold_config=self.gold, **self.configs["B"])
+            core.commit_prepared_integration(stale, gold_config=self.gold, bronze_config=core.BronzeConfig(self.root / "B" / "bronze"), **self.configs["B"])
         self.assertEqual(caught.exception.code, "STALE_PREPARED_INTEGRATION")
         fresh = self.prepare("B", ScriptedBlocks(self.add("A later block."), []))
         with patch.object(fs, "replace_selector", side_effect=OSError), self.assertRaises(core.GoldHistoryError):
-            core.commit_prepared_integration(fresh, gold_config=self.gold, **self.configs["B"])
+            core.commit_prepared_integration(fresh, gold_config=self.gold, bronze_config=core.BronzeConfig(self.root / "B" / "bronze"), **self.configs["B"])
         self.assertEqual(core.load_gold_history(self.gold), before)
         self.assertEqual(before.integrations, (first.integration,))
-        core.commit_prepared_integration(fresh, gold_config=self.gold, **self.configs["B"])
+        core.commit_prepared_integration(fresh, gold_config=self.gold, bronze_config=core.BronzeConfig(self.root / "B" / "bronze"), **self.configs["B"])
         self.assertEqual(len(core.load_gold_history(self.gold).integrations), 2)
 
     def test_useful_exact_reuse_without_mutation_and_gold_rename_rejected(self):
@@ -157,14 +161,78 @@ class SimpleGoldTests(unittest.TestCase):
         replay_candidate = replace(prepared, base_reference=reference, base_snapshot=prepared.candidate_snapshot,
                                    candidate_snapshot=core.GoldSnapshot((renamed,)))
         with self.assertRaises(core.GoldHistoryError) as caught:
-            core.commit_prepared_integration(replay_candidate, gold_config=independent, **self.configs["A"])
+            core.commit_prepared_integration(replay_candidate, gold_config=independent, bronze_config=core.BronzeConfig(self.root / "A" / "bronze"), **self.configs["A"])
         self.assertEqual(caught.exception.code, "GOLD_DOCUMENT_CHANGED")
         reused = core.integrate_source_knowledge("A", gold_config=independent,
-            agent=ScriptedBlocks(self.add("A grounded block."), []), **self.configs["A"])
+            agent=ScriptedBlocks(self.add("A grounded block."), []),
+            bronze_config=core.BronzeConfig(self.root / "A" / "bronze"), **self.configs["A"])
         self.assertFalse(reused.reused)
         self.assertEqual(reused.integration.outcome, "REUSED_BLOCKS")
         self.assertEqual(reused.gold_reference, reference)
         self.assertEqual(core.load_gold_history(independent).integrations, (reused.integration,))
+
+    def test_missing_or_changed_bronze_fails_before_provider_or_publication(self):
+        prepared = self.prepare("A", ScriptedBlocks(self.add("Useful Gold."), []))
+        bronze_config = core.BronzeConfig(self.root / "A" / "bronze")
+        path = core.canonical_bronze_path("A", bronze_config)
+        content = path.read_bytes()
+        before = core.load_gold_history(self.gold)
+        agent = ScriptedBlocks()
+        for code in ("INPUT_EVIDENCE_CHANGED", "BRONZE_LINEAGE"):
+            with self.subTest(code=code):
+                if code == "INPUT_EVIDENCE_CHANGED":
+                    path.write_bytes(content + b" ")
+                else:
+                    path.unlink()
+                for action in (lambda: self.integrate("A", agent), lambda: core.commit_prepared_integration(
+                        prepared, gold_config=self.gold, bronze_config=bronze_config, **self.configs["A"])):
+                    with self.assertRaises(core.GoldHistoryError) as caught:
+                        action()
+                    self.assertEqual((caught.exception.code, caught.exception.phase), (code, "INPUT"))
+        self.assertEqual(agent.requests, [])
+        self.assertEqual(core.load_gold_history(self.gold), before)
+
+    def test_replay_rejects_lost_bronze_without_new_success_or_calls(self):
+        first = self.integrate("A", ScriptedBlocks(self.add("Useful Gold."), []))
+        bronze = core.BronzeConfig(self.root / "A" / "bronze")
+        core.canonical_bronze_path("A", bronze).unlink()
+        agent = ScriptedBlocks()
+        with self.assertRaises(core.GoldHistoryError) as caught:
+            self.integrate("A", agent)
+        self.assertEqual(caught.exception.code, "BRONZE_LINEAGE")
+        self.assertEqual(agent.requests, [])
+        self.assertEqual(core.load_gold_history(self.gold).integrations, (first.integration,))
+
+    def test_missing_source_reports_input_phase(self):
+        core.canonical_source_knowledge_path("A", self.configs["A"]["config"]).unlink()
+        with self.assertRaises(core.GoldHistoryError) as caught:
+            self.integrate("A")
+        self.assertEqual((caught.exception.code, caught.exception.phase), ("SOURCE_FILESYSTEM", "INPUT"))
+
+    def test_reload_and_replay_in_a_new_process_does_not_change_gold_files(self):
+        first = self.integrate("A", ScriptedBlocks(self.add("Use evidence from the source."), []))
+        before = {path.relative_to(self.gold.root): path.read_bytes() for path in self.gold.root.rglob("*") if path.is_file()}
+        script = """
+from pathlib import Path
+from sys import argv
+from unittest.mock import patch
+import league_knowledge_platform as core
+root = Path(argv[1])
+with patch('league_knowledge_platform.gold_commit.prepare_gold_integration', side_effect=AssertionError):
+    result = core.integrate_source_knowledge('A', gold_config=core.GoldConfig(root / 'gold'),
+        bronze_config=core.BronzeConfig(root / 'A' / 'bronze'),
+        silver_config=core.SilverConfig(root / 'A' / 'silver'),
+        segmentation_config=core.SegmentationConfig(root / 'A' / 'sections'),
+        section_validation_config=core.SectionValidationConfig(root / 'A' / 'validated'),
+        config=core.SourceAuditConfig(root / 'A' / 'source-knowledge'))
+assert result.reused
+print(result.integration.integration_id)
+"""
+        process = subprocess.run([sys.executable, "-B", "-c", script, str(self.root)],
+                                 check=True, capture_output=True, text=True, timeout=30)
+        self.assertEqual(process.stdout.strip(), first.integration.integration_id)
+        after = {path.relative_to(self.gold.root): path.read_bytes() for path in self.gold.root.rglob("*") if path.is_file()}
+        self.assertEqual(after, before)
 
     def test_future_reader_keeps_original_v1_bytes_and_events(self):
         from legacy_gold_integration import integrate_source_knowledge as _integrate_legacy_source

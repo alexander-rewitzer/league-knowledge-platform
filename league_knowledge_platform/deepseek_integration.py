@@ -106,7 +106,8 @@ separate. Return only JSON with this shape:
 "name":"Ahri"}, "domain":"gameplay", "topic":"Lane fundamentals"}}]}
 For an existing topic, use placement {"document_id":"..", "topic_id":".."} only for a pair supplied in existing_gold.
 Otherwise supply meaningful entity, domain and topic labels. When known, copy the existing routing names and topic
-title to keep related blocks together. Do not invent stable identifiers, timestamps or paths. No operations or audit data.
+title to keep related blocks together. Reuse an existing block by quoting its exact text only when the incoming evidence
+genuinely supports that block. Do not invent stable identifiers, timestamps or paths. No operations or audit data.
 """
 
 

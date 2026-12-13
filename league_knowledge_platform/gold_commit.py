@@ -10,10 +10,14 @@ from .gold_store import (
     LoadedGoldSnapshot, _manifest, _read_selection, _read_selector, stage_gold_snapshot,
 )
 from .gold_integration import prepare_gold_integration
+from .bronze import DEFAULT_BRONZE_CONFIG
+from .silver import DEFAULT_SILVER_CONFIG
 from .gold_application import logical_gold_hash
-from .gold_blocks import NoUsefulGoldKnowledge, PreparedGoldBlocks, validate_add_reuse
+from .gold_blocks import NoUsefulGoldKnowledge, PreparedGoldBlocks, validate_add_reuse, verify_bronze_lineage
 from .gold_integration_input import load_integration_source
-from .gold_integration_models import IntegrationConfig
+from .gold_integration_models import IntegrationConfig, IntegrationOperationalError
+from .gold_models import GoldContractError
+from .source_audit_models import SourceAuditError
 from .gold_history import (
     history_errors, load_gold_history, read_selected_history, history_node, history_path, coordinated_selector,
 )
@@ -37,15 +41,30 @@ def _validate_source_match(result, source):
     check((source.artifact.outcome.value == "NO_SOURCE_KNOWLEDGE") == (result.outcome == "NO_SOURCE_KNOWLEDGE"), "SOURCE_OUTCOME")
 
 
-def _source_matches(result, source_configs):
-    source = load_integration_source(result.source_reference.source_id, **source_configs)
+def _admit_source(video_id, source_configs):
+    try:
+        return load_integration_source(video_id, **source_configs)
+    except GoldContractError as error:
+        raise IntegrationOperationalError(error.code, phase="INPUT") from None
+    except SourceAuditError as error:
+        raise IntegrationOperationalError(error.kind, phase="INPUT") from None
+    except OSError:
+        raise IntegrationOperationalError("SOURCE_FILESYSTEM", phase="INPUT") from None
+
+
+def _source_matches(result, source_configs, bronze_config):
+    source = _admit_source(result.source_reference.source_id, source_configs)
     _validate_source_match(result, source)
+    if isinstance(result, PreparedGoldBlocks):
+        verify_bronze_lineage(source, bronze_config, source_configs.get("silver_config", DEFAULT_SILVER_CONFIG))
     return source
 
 
-def _reused(view, record, source, gold_config=None):
+def _reused(view, record, source, gold_config=None, *, bronze_config=DEFAULT_BRONZE_CONFIG,
+            silver_config=DEFAULT_SILVER_CONFIG):
     _validate_source_match(record, source)
     if isinstance(record, GoldSourceIntegrationRecord):
+        verify_bronze_lineage(source, bronze_config, silver_config)
         _, snapshot = _manifest(gold_config, record.result_reference)
         units = {unit.knowledge_id: unit for document in snapshot.documents for unit in document.units}
         for identity in record.affected_knowledge_ids:
@@ -55,18 +74,19 @@ def _reused(view, record, source, gold_config=None):
     return GoldCommitResult(record, view.gold_reference, view.reference, True)
 
 
-def _publish_prepared(result, record_builder, *, gold_config, clock, source_configs):
+def _publish_prepared(result, record_builder, *, gold_config, clock, source_configs, bronze_config=DEFAULT_BRONZE_CONFIG):
     """Publish a validated prepared result without additional semantic work.
 
     History must be enabled explicitly. A successful replay returns the prior ID,
     even after legitimate later audited evolution. A new stale proposal fails.
     """
     with history_errors():
-        source = _source_matches(result, source_configs)
+        source = _source_matches(result, source_configs, bronze_config)
         view = load_gold_history(gold_config)
         prior = view.find_integration(result.source_reference)
         if prior is not None:
-            return _reused(view, prior, source, gold_config)
+            return _reused(view, prior, source, gold_config, bronze_config=bronze_config,
+                           silver_config=source_configs.get("silver_config", DEFAULT_SILVER_CONFIG))
         check(view.gold_reference == result.base_reference, "STALE_PREPARED_INTEGRATION")
         target = result.base_reference
         if result.would_change_gold:
@@ -77,10 +97,11 @@ def _publish_prepared(result, record_builder, *, gold_config, clock, source_conf
         with fs.publication_guard(gold_config.root):
             selector, loaded = _read_selection(gold_config)
             view = read_selected_history(gold_config, selector, loaded)
-            source = _source_matches(result, source_configs)
+            source = _source_matches(result, source_configs, bronze_config)
             prior = view.find_integration(result.source_reference)
             if prior is not None:
-                return _reused(view, prior, source, gold_config)
+                return _reused(view, prior, source, gold_config, bronze_config=bronze_config,
+                           silver_config=source_configs.get("silver_config", DEFAULT_SILVER_CONFIG))
             check(loaded.reference == result.base_reference and loaded.snapshot == result.base_snapshot,
                   "STALE_PREPARED_INTEGRATION")
             check(_manifest(gold_config, target)[1] == result.candidate_snapshot, "STAGED_GOLD")
@@ -118,25 +139,29 @@ def _source_record(result, target, timestamp):
         "ADDED_OR_SUPPORTED" if result.would_change_gold else "REUSED_BLOCKS", result.affected_knowledge_ids)
 
 
-def commit_prepared_integration(result, *, gold_config=GoldConfig(), clock=None, **source_configs):
+def commit_prepared_integration(result, *, gold_config=GoldConfig(), bronze_config=DEFAULT_BRONZE_CONFIG,
+                                clock=None, **source_configs):
     """Publish the validated additive candidate through the existing atomic selector."""
     with history_errors():
         check(type(result) is PreparedGoldBlocks, "PREPARED_GOLD_BLOCKS")
-        return _publish_prepared(result, _source_record, gold_config=gold_config, clock=clock, source_configs=source_configs)
+        return _publish_prepared(result, _source_record, gold_config=gold_config, clock=clock,
+                                 bronze_config=bronze_config, source_configs=source_configs)
 
 
-def integrate_source_knowledge(video_id, *, gold_config=GoldConfig(), agent=None,
+def integrate_source_knowledge(video_id, *, gold_config=GoldConfig(), bronze_config=DEFAULT_BRONZE_CONFIG, agent=None,
                                integration_config=IntegrationConfig(), clock=None, **source_configs):
     """Return a compatible recorded success, a new durable success, or a valid empty result."""
     with history_errors():
-        source = load_integration_source(video_id, **source_configs)
+        source = _admit_source(video_id, source_configs)
         view = load_gold_history(gold_config)
         prior = view.find_integration(source.reference)
         if prior is not None:
-            return _reused(view, prior, source, gold_config)
-        prepared = prepare_gold_integration(video_id, agent=agent, gold_config=gold_config,
+            return _reused(view, prior, source, gold_config, bronze_config=bronze_config,
+                           silver_config=source_configs.get("silver_config", DEFAULT_SILVER_CONFIG))
+        prepared = prepare_gold_integration(video_id, agent=agent, gold_config=gold_config, bronze_config=bronze_config,
                                            integration_config=integration_config, **source_configs)
         check(prepared.source_reference == source.reference, "SOURCE_CHANGED")
         if isinstance(prepared, NoUsefulGoldKnowledge):
             return prepared
-        return commit_prepared_integration(prepared, gold_config=gold_config, clock=clock, **source_configs)
+        return commit_prepared_integration(prepared, gold_config=gold_config, bronze_config=bronze_config,
+                                           clock=clock, **source_configs)
