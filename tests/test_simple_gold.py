@@ -238,6 +238,79 @@ class SimpleGoldTests(unittest.TestCase):
             self.assertEqual(caught.exception.code, code)
             self.assertEqual(core.load_gold_history(self.gold), before)
 
+    def test_provider_exception_redaction_keeps_phase_section_and_selected_state(self):
+        private = "Synthetic private provider detail"
+
+        def unexpected(_):
+            raise RuntimeError(private)
+
+        def unrecognized_diagnostic(_):
+            raise core.IntegrationOperationalError(private)
+
+        def expected(_):
+            raise core.IntegrationOperationalError("RATE_LIMIT")
+
+        before = core.load_gold_history(self.gold)
+        for call in (self.prepare, self.integrate):
+            for failure, code in ((unexpected, "PROVIDER_FAILURE"), (unrecognized_diagnostic, "PROVIDER_FAILURE"),
+                                  (expected, "RATE_LIMIT")):
+                with self.subTest(call=call.__name__, failure=failure.__name__):
+                    with self.assertRaises((core.IntegrationOperationalError, core.GoldHistoryError)) as caught:
+                        call("A", ScriptedBlocks(self.add("Useful first block."), failure))
+                    self.assertEqual((caught.exception.code, caught.exception.phase, caught.exception.section_id),
+                                     (code, "AGENT", "section-000002"))
+                    self.assertNotIn(private, str(caught.exception))
+                    self.assertEqual(core.load_gold_history(self.gold), before)
+
+    def test_direct_commit_checks_start_version_and_append_positions(self):
+        prepared = self.prepare("A", ScriptedBlocks(self.add("Useful Gold."), []))
+        document, = prepared.candidate_snapshot.documents
+        topic, = document.topics
+        member, = topic.units
+        before = core.load_gold_history(self.gold)
+        invalid = ((replace(document, version=replace(document.version, document_version=7)), "GOLD_INITIAL_VERSION"),
+                   (replace(document, topics=(replace(topic, position=5),)), "GOLD_ADDITION_POSITION"),
+                   (replace(document, topics=(replace(topic, units=(replace(member, position=9),)),)),
+                    "GOLD_ADDITION_POSITION"))
+        for mutated, code in invalid:
+            with self.subTest(code=code), self.assertRaises(core.GoldHistoryError) as caught:
+                core.commit_prepared_integration(replace(prepared, candidate_snapshot=core.GoldSnapshot((mutated,))),
+                    gold_config=self.gold, bronze_config=core.BronzeConfig(self.root / "A" / "bronze"), **self.configs["A"])
+            self.assertEqual(caught.exception.code, code)
+            self.assertEqual(core.load_gold_history(self.gold), before)
+
+    def test_direct_commit_requires_exact_reuse_but_preserves_historical_duplicates(self):
+        first = self.prepare("A", ScriptedBlocks(self.add("Use  a block."), []))
+        document, = first.candidate_snapshot.documents
+        topic, = document.topics
+        unit, = document.units
+        duplicate = replace(unit, knowledge_id=core.new_knowledge_id())
+        legacy_topic = replace(topic, units=(*topic.units, core.GoldUnitPlacement(duplicate.knowledge_id, 4)))
+        legacy_gold = core.GoldConfig(self.root / "preexisting-duplicates")
+        ref = core.initialize_gold_store(legacy_gold)
+        old = core.GoldSnapshot((replace(document, topics=(legacy_topic,), units=(unit, duplicate)),))
+        staged = core.stage_gold_snapshot(old, config=legacy_gold, base=ref)
+        core.publish_gold_snapshot(staged, config=legacy_gold, expected_base=ref)
+        core.enable_gold_integration_history(legacy_gold)
+        self.gold = legacy_gold
+        prepared = self.prepare("B", ScriptedBlocks(self.add("A different block."), []))
+        document, = prepared.candidate_snapshot.documents
+        created = next(new for new in document.units if new.knowledge_id not in {unit.knowledge_id, duplicate.knowledge_id})
+        altered = replace(document, units=tuple(replace(new, content="Use a block.") if new == created else new
+                                               for new in document.units))
+        before = core.load_gold_history(self.gold)
+        with self.assertRaises(core.GoldHistoryError) as caught:
+            core.commit_prepared_integration(replace(prepared, candidate_snapshot=core.GoldSnapshot((altered,))),
+                gold_config=self.gold, bronze_config=core.BronzeConfig(self.root / "B" / "bronze"), **self.configs["B"])
+        self.assertEqual(caught.exception.code, "GOLD_EXACT_REUSE_REQUIRED")
+        self.assertEqual(core.load_gold_history(self.gold), before)
+        result = self.integrate("B", ScriptedBlocks(self.add("Use a block."), []))
+        self.assertEqual(result.integration.affected_knowledge_ids, (unit.knowledge_id,))
+        final, = core.load_gold_snapshot(self.gold).snapshot.documents
+        self.assertEqual(final.topics[0].units, legacy_topic.units)
+        self.assertIn(duplicate, final.units)
+        self.assertEqual(core.load_gold_history(self.gold).integrations, (result.integration,))
+
     def test_missing_source_reports_input_phase(self):
         core.canonical_source_knowledge_path("A", self.configs["A"]["config"]).unlink()
         with self.assertRaises(core.GoldHistoryError) as caught:

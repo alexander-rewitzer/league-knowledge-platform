@@ -66,6 +66,37 @@ def _topic_name(title):
     return _normalized(title).casefold()
 
 
+def _next_position(members):
+    return max((member.position for member in members), default=-1) + 1
+
+
+def _validate_append_positions(previous, appended, check):
+    start = _next_position(previous)
+    check(all(member.position == index for index, member in enumerate(appended, start)), "GOLD_ADDITION_POSITION")
+
+
+_PROVIDER_DIAGNOSTICS = frozenset({
+    "AUTHENTICATION", "AUTHORIZATION", "BALANCE", "CONFIGURATION", "CONTEXT_LIMIT", "INCOMPLETE_RESPONSE",
+    "INVALID_OUTPUT", "INVALID_REQUEST", "INVALID_RESPONSE_ENVELOPE", "MALFORMED_JSON", "MALFORMED_RESPONSE_JSON",
+    "NETWORK", "OUTPUT_LIMIT", "OUTPUT_TRUNCATED", "PROVIDER_CONTRACT", "RATE_LIMIT", "RESPONSE_SIZE_LIMIT",
+    "SERVICE", "TIMEOUT",
+})
+
+
+def _propose(agent, payload, output_limit):
+    try:
+        propose = getattr(agent, "propose_blocks", None)
+        if not callable(propose):
+            raise IntegrationOperationalError("CONFIGURATION")
+        return propose(payload, output_limit)
+    except IntegrationOperationalError as error:
+        if type(error.code) is str and error.code in _PROVIDER_DIAGNOSTICS:
+            raise
+    except Exception:
+        pass
+    raise IntegrationOperationalError("PROVIDER_FAILURE") from None
+
+
 def _block(value, source, allowed, observed, layouts, units):
     _fields(value, "text", "source_item_ids", "placement")
     text = value["text"]
@@ -95,8 +126,7 @@ def _block(value, source, allowed, observed, layouts, units):
             GoldDocumentVersion(new_document_id(), 1), entity.display_name, entity, domain)
         topics = [t for t in layout.topics if _topic_name(t.title) == _topic_name(title)]
         require(len(topics) <= 1, "AMBIGUOUS_GOLD_TOPIC")
-        topic = topics[0] if topics else GoldTopic(new_topic_id(), title,
-                                                  max((t.position for t in layout.topics), default=-1) + 1)
+        topic = topics[0] if topics else GoldTopic(new_topic_id(), title, _next_position(layout.topics))
 
     for member in topic.units:
         old = units[member.knowledge_id]
@@ -105,7 +135,7 @@ def _block(value, source, allowed, observed, layouts, units):
             return old.knowledge_id
     identity = new_knowledge_id()
     units[identity] = GoldKnowledgeUnit(identity, text, tuple(provenance), GoldStatus.ACTIVE)
-    position = max((p.position for p in topic.units), default=-1) + 1
+    position = _next_position(topic.units)
     topic = replace(topic, units=(*topic.units, GoldUnitPlacement(identity, position)))
     layouts[layout.document_id] = replace(layout, topics=(*[t for t in layout.topics if t.topic_id != topic.topic_id], topic))
     return identity
@@ -128,12 +158,25 @@ def validate_add_reuse(before, after, source, affected, check, *, source_ids=Non
         prior = original.get(doc.document_id)
         if prior is None:
             check(scopes[_document_scope(doc)] == 1, "AMBIGUOUS_GOLD_DOCUMENT")
-        existing_topics = {topic.topic_id for topic in prior.topics} if prior else set()
-        topic_names = Counter(_topic_name(topic.title) for topic in doc.topics)
-        for topic in doc.topics:
-            if topic.topic_id not in existing_topics:
-                check(topic_names[_topic_name(topic.title)] == 1, "AMBIGUOUS_GOLD_TOPIC")
+            check(doc.document_version == 1, "GOLD_INITIAL_VERSION")
         retained = {u.knowledge_id: u for u in prior.units} if prior else {}
+        previous_topics = prior.topics if prior else ()
+        existing_topics = {topic.topic_id: topic for topic in previous_topics}
+        topic_names = Counter(_topic_name(topic.title) for topic in doc.topics)
+        _validate_append_positions(previous_topics, doc.topics[len(previous_topics):], check)
+        for topic in doc.topics:
+            previous_topic = existing_topics.get(topic.topic_id)
+            if previous_topic is None:
+                check(topic_names[_topic_name(topic.title)] == 1, "AMBIGUOUS_GOLD_TOPIC")
+            previous_members = previous_topic.units if previous_topic else ()
+            new_members = topic.units[len(previous_members):]
+            _validate_append_positions(previous_members, new_members, check)
+            # Compare only additions. Historical identical blocks remain valid.
+            seen = {_normalized(retained[member.knowledge_id].content) for member in previous_members}
+            for member in new_members:
+                content = _normalized(primary[member.knowledge_id].content)
+                check(content not in seen, "GOLD_EXACT_REUSE_REQUIRED")
+                seen.add(content)
         after_units = {u.knowledge_id: u for u in doc.units}
         check(retained.keys() <= after_units.keys(), "GOLD_UNIT_REMOVED")
         if prior:
@@ -229,9 +272,8 @@ def prepare_blocks(video_id, load_source, *, bronze_config, agent=None, gold_con
             require(len(json_value(observation).encode("utf-8")) <= integration_config.max_inspection_bytes,
                     "INSPECTION_LIMIT")
             phase = "AGENT"
-            require(callable(getattr(agent, "propose_blocks", None)), "CONFIGURATION")
-            draft = agent.propose_blocks({"section": section.text, "items": items, "existing_gold": observation},
-                                         integration_config.agent_output_limit)
+            draft = _propose(agent, {"section": section.text, "items": items, "existing_gold": observation},
+                             integration_config.agent_output_limit)
             _fields(draft, "blocks")
             require(type(draft["blocks"]) is list, "INVALID_BLOCK_SHAPE")
             allowed = {item["id"] for item in items}

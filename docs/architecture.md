@@ -128,7 +128,7 @@ The local store stages complete immutable snapshots, validates all pairs and glo
 
 ### Integration governance
 
-The implemented [governance layer](../README.md#gold-integration-governance) defines exactly seven transient operation contracts. NO_CHANGE represents already-covered knowledge, CREATE genuinely new knowledge, ENRICH substantive detail to the same unit, REWRITE substantive reformulation of that identity, MERGE consolidation into one existing survivor, LINK a minimal supported relation, and FLAG_CONFLICT preserved unresolved incompatibility. No autonomous DELETE or alias exists.
+The historical [governance layer](../README.md#gold-integration-governance) defines exactly seven transient operation contracts. NO_CHANGE represents already-covered knowledge, CREATE genuinely new knowledge, ENRICH substantive detail to the same unit, REWRITE substantive reformulation of that identity, MERGE consolidation into one existing survivor, LINK a minimal supported relation, and FLAG_CONFLICT preserved unresolved incompatibility. No autonomous DELETE or alias exists.
 
 ```mermaid
 flowchart LR
@@ -144,7 +144,7 @@ Frozen models reuse Gold identity, provenance, status, relation and bounded-layo
 
 Validation is pure and checks operation shape and caller-supplied references, not semantic truth. It neither searches Gold nor chooses operations, applies plans, prunes structures or emits events. Existing support/relations are recognized without deriving effects. The JSON codec is transient interchange only, with no durable operation layer. Historical integration records preserve their original operation and event contracts. The current add/reuse path and source-level success record are described below.
 
-The curator is intended to favor enriching equivalent knowledge over duplication. Source and operational metadata in Bronze and Silver remain deterministic; this restriction does not prevent semantic knowledge in Gold or transcript-based LLM source selection.
+The historical curator favored enriching equivalent knowledge. Current preparation reuses exact text within the same topic. Source and operational metadata in Bronze and Silver remain deterministic; this restriction does not prevent semantic knowledge in Gold or transcript-based LLM source selection.
 
 ### Read-only Gold inspection
 
@@ -158,7 +158,7 @@ flowchart TD
     I --> D["Unit, document, topic, provenance and structure lookup"]
     Q --> R["Results bound to X"]
     D --> R
-    R -.-> P["IntegrationPlan and prepared result bound to X"]
+    R -.-> P["Add/reuse block preparation bound to X"]
     P -.-> W["Durable commit checks expected base X"]
 ```
 
