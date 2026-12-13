@@ -78,8 +78,8 @@ def _validate_append_positions(previous, appended, check):
 _PROVIDER_DIAGNOSTICS = frozenset({
     "AUTHENTICATION", "AUTHORIZATION", "BALANCE", "CONFIGURATION", "CONTEXT_LIMIT", "INCOMPLETE_RESPONSE",
     "INVALID_OUTPUT", "INVALID_REQUEST", "INVALID_RESPONSE_ENVELOPE", "MALFORMED_JSON", "MALFORMED_RESPONSE_JSON",
-    "NETWORK", "OUTPUT_LIMIT", "OUTPUT_TRUNCATED", "PROVIDER_CONTRACT", "RATE_LIMIT", "RESPONSE_SIZE_LIMIT",
-    "SERVICE", "TIMEOUT",
+    "NETWORK", "OUTPUT_LIMIT", "OUTPUT_TRUNCATED", "PROVIDER_CONTRACT", "RATE_LIMIT", "REQUEST_SIZE_LIMIT",
+    "RESPONSE_SIZE_LIMIT", "SERVICE", "TIMEOUT",
 })
 
 
@@ -157,13 +157,15 @@ def validate_add_reuse(before, after, source, affected, check, *, source_ids=Non
     scopes = Counter(_document_scope(doc) for doc in after.documents)
     for doc in after.documents:
         prior = original.get(doc.document_id)
-        if prior is None:
-            check(scopes[_document_scope(doc)] == 1, "AMBIGUOUS_GOLD_DOCUMENT")
         retained = {u.knowledge_id: u for u in prior.units} if prior else {}
         previous_topics = prior.topics if prior else ()
         existing_topics = {topic.topic_id: topic for topic in previous_topics}
         topic_names = Counter(_topic_name(topic.title) for topic in doc.topics)
-        _validate_append_positions(previous_topics, doc.topics[len(previous_topics):], check)
+        new_topics = doc.topics[len(previous_topics):]
+        if new_topics:
+            # A new topic uses named routing. Existing topics can be resolved by ID.
+            check(scopes[_document_scope(doc)] == 1, "AMBIGUOUS_GOLD_DOCUMENT")
+        _validate_append_positions(previous_topics, new_topics, check)
         for topic in doc.topics:
             previous_topic = existing_topics.get(topic.topic_id)
             if previous_topic is None:

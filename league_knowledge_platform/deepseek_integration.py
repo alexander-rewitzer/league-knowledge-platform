@@ -84,7 +84,8 @@ class _IntegrationJSONAdapter:
             value, reported = transport.complete_json(self._session, defaults.SELECTION_API_BASE + "/chat/completions",
                 body, self._api_key, (self.config.connect_timeout_seconds, self.config.read_timeout_seconds),
                 read=lambda r: transport.read_bounded(r, self.config.max_response_bytes, read_error),
-                on_http_failure=lambda status, content: transport.http_failure(status, content, self._error),
+                on_http_failure=lambda status, content: transport.http_failure(
+                    status, content, self._error, detailed_errors=detailed_errors),
                 error=self._error, length_kind="OUTPUT_TRUNCATED", detailed_errors=detailed_errors)
             return value, SemanticCallMetadata("deepseek", self.config.model, reported, version)
         except IntegrationOperationalError:

@@ -32,7 +32,7 @@ def read_bounded(response, limit, error):
     return bytes(content)
 
 
-def http_failure(status, content, error):
+def http_failure(status, content, error, *, detailed_errors=False):
     if status in (408, 429, 500, 502, 503, 504):
         kind = "TIMEOUT" if status == 408 else "RATE_LIMIT" if status == 429 else "SERVICE"
         raise error(kind, True)
@@ -43,7 +43,12 @@ def http_failure(status, content, error):
             code = document.get("error", {}).get("code")
         except (ValueError, AttributeError, UnicodeError):
             pass
-        kind = "CONTEXT_LIMIT" if code in ("context_length_exceeded", "context_limit_exceeded") else "INVALID_REQUEST"
+        if code in ("context_length_exceeded", "context_limit_exceeded"):
+            kind = "CONTEXT_LIMIT"
+        elif detailed_errors and status == 413:
+            kind = "REQUEST_SIZE_LIMIT"
+        else:
+            kind = "INVALID_REQUEST"
     else:
         kind = {401: "AUTHENTICATION", 402: "BALANCE", 403: "AUTHORIZATION"}.get(status, "PROVIDER_CONTRACT")
     raise error(kind, False)

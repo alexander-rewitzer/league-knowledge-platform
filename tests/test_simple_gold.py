@@ -240,6 +240,79 @@ class SimpleGoldTests(unittest.TestCase):
             self.assertEqual(caught.exception.code, code)
             self.assertEqual(core.load_gold_history(self.gold), before)
 
+    def prepare_ambiguous_scope_candidates(self):
+        seed = self.prepare("A", ScriptedBlocks(self.add("Preserve Charm against Zed."), []))
+        document, = seed.candidate_snapshot.documents
+        topic, = document.topics
+        unit, = document.units
+        legacy_unit = replace(unit, knowledge_id=core.new_knowledge_id())
+        legacy_topic = core.GoldTopic(core.new_topic_id(), "Legacy Charm", 0,
+                                     (core.GoldUnitPlacement(legacy_unit.knowledge_id, 0),))
+        duplicate = replace(document, version=core.GoldDocumentVersion(core.new_document_id(), 1),
+                            topics=(legacy_topic,), units=(legacy_unit,))
+        self.gold = core.GoldConfig(self.root / "legacy-ambiguous-scope")
+        empty = core.initialize_gold_store(self.gold)
+        legacy = core.GoldSnapshot((document, duplicate))
+        routes = {doc.document_id: doc.document_id for doc in legacy.documents}
+        staged = core.stage_gold_snapshot(legacy, config=self.gold, base=empty, routes=routes)
+        core.publish_gold_snapshot(staged, config=self.gold, expected_base=empty)
+        core.enable_gold_integration_history(self.gold)
+
+        def propose_in_existing_topic(request):
+            observed = next(match for match in request["existing_gold"] if match["document_id"] == document.document_id)
+            placement = {key: observed[key] for key in ("document_id", "topic_id")}
+            item = request["items"][0]["id"]
+            return [block(unit.content, item, placement=placement),
+                    block("Hold Charm to prevent an engage.", item, placement=placement)]
+
+        prepared = self.prepare("B", ScriptedBlocks(propose_in_existing_topic, []))
+        updated = next(doc for doc in prepared.candidate_snapshot.documents if doc.document_id == document.document_id)
+        new_placement = replace(updated.topics[0].units[-1], position=0)
+        new_topic = core.GoldTopic(core.new_topic_id(), "Trade planning", 1, (new_placement,))
+        altered = replace(updated, topics=(topic, new_topic))
+        return prepared, replace(prepared, candidate_snapshot=core.GoldSnapshot((altered, duplicate)))
+
+    def test_direct_commit_rejects_new_topic_in_ambiguous_legacy_scope(self):
+        prepared, forged = self.prepare_ambiguous_scope_candidates()
+        before = core.load_gold_history(self.gold)
+        bronze = core.BronzeConfig(self.root / "B" / "bronze")
+        with self.assertRaises(core.GoldHistoryError) as caught:
+            core.commit_prepared_integration(forged, gold_config=self.gold, bronze_config=bronze, **self.configs["B"])
+        self.assertEqual(caught.exception.code, "AMBIGUOUS_GOLD_DOCUMENT")
+        self.assertEqual(core.load_gold_history(self.gold), before)
+
+        committed = core.commit_prepared_integration(prepared, gold_config=self.gold, bronze_config=bronze,
+                                                     **self.configs["B"])
+        self.assertEqual(len(committed.integration.affected_knowledge_ids), 2)
+        self.assertEqual(core.load_gold_snapshot(self.gold).snapshot, prepared.candidate_snapshot)
+        self.assertEqual(core.load_gold_history(self.gold).integrations, (committed.integration,))
+
+    def test_selected_history_rejects_new_topic_in_ambiguous_legacy_scope(self):
+        _, forged = self.prepare_ambiguous_scope_candidates()
+        selector = self.select_unchecked_history(forged)
+        with self.assertRaises(core.GoldHistoryError) as caught:
+            core.load_gold_history(self.gold)
+        self.assertEqual(caught.exception.code, "AMBIGUOUS_GOLD_DOCUMENT")
+        self.assertEqual((self.gold.root / "CURRENT.json").read_bytes(), selector)
+
+    def test_provider_reports_sanitized_request_size_limit(self):
+        before = core.load_gold_history(self.gold)
+        cases = ((413, {}, "REQUEST_SIZE_LIMIT"),
+                 (413, "<html>Synthetic private proxy details</html>", "REQUEST_SIZE_LIMIT"),
+                 (413, {"error": {"code": "context_length_exceeded"}}, "CONTEXT_LIMIT"),
+                 (400, {}, "INVALID_REQUEST"))
+        for status, response, code in cases:
+            http = SelectionHTTPAdapter([(status, response)])
+            with self.subTest(status=status, code=code), core.DeepSeekIntegrationAgent(
+                    api_key="fixture", http_adapter=http) as agent:
+                with self.assertRaises(core.GoldHistoryError) as caught:
+                    self.integrate("A", agent)
+                self.assertEqual((caught.exception.code, caught.exception.phase, caught.exception.section_id),
+                                 (code, "AGENT", "section-000001"))
+                self.assertNotIn("Synthetic private", str(caught.exception))
+                self.assertEqual(len(http.calls), 1)
+        self.assertEqual(core.load_gold_history(self.gold), before)
+
     def test_provider_exception_redaction_keeps_phase_section_and_selected_state(self):
         private = "Synthetic private provider detail"
 
@@ -304,10 +377,11 @@ class SimpleGoldTests(unittest.TestCase):
         self.assertEqual(core.load_gold_history(self.gold).integrations, (*before.integrations, committed.integration))
         self.assertEqual(core.load_gold_snapshot(self.gold).snapshot, prepared.candidate_snapshot)
 
-    def test_selected_history_rejects_rehashed_version_jump(self):
-        _, forged = self.prepared_version_jump()
+    def select_unchecked_history(self, forged):
         before = core.load_gold_history(self.gold)
-        target = core.stage_gold_snapshot(forged.candidate_snapshot, config=self.gold, base=forged.base_reference).reference
+        routes = {document.document_id: document.document_id for document in forged.candidate_snapshot.documents}
+        target = core.stage_gold_snapshot(forged.candidate_snapshot, config=self.gold, base=forged.base_reference,
+                                          routes=routes).reference
         record = _source_record(forged, target, "2026-01-01T00:00:00+00:00")
         identity = "f" * 32
         content = encode_history(history_node(identity, before.reference, forged.base_reference, target,
@@ -316,6 +390,11 @@ class SimpleGoldTests(unittest.TestCase):
         reference = GoldHistoryReference(identity, sha256(content).hexdigest())
         selector = encode_history(coordinated_selector(target, reference))
         fs.replace_selector(self.gold.root, selector)
+        return selector
+
+    def test_selected_history_rejects_rehashed_version_jump(self):
+        _, forged = self.prepared_version_jump()
+        selector = self.select_unchecked_history(forged)
 
         with self.assertRaises(core.GoldHistoryError) as caught:
             core.load_gold_history(self.gold)
