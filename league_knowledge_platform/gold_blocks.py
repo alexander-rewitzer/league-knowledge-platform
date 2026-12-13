@@ -1,5 +1,6 @@
 """Prepare additive Gold blocks using immutable section and source evidence."""
 
+from collections import Counter
 from dataclasses import asdict, dataclass, field, replace
 from hashlib import sha256
 import re
@@ -57,6 +58,14 @@ def _routing_key(value):
     return stem + "-" + sha256(name.encode("utf-8")).hexdigest()[:16]
 
 
+def _document_scope(document):
+    return document.entity.namespace, document.entity.entity_key, document.domain_key
+
+
+def _topic_name(title):
+    return _normalized(title).casefold()
+
+
 def _block(value, source, allowed, observed, layouts, units):
     _fields(value, "text", "source_item_ids", "placement")
     text = value["text"]
@@ -80,12 +89,11 @@ def _block(value, source, allowed, observed, layouts, units):
         entity = GoldEntity(_routing_key(entity["namespace"]), _routing_key(entity["key"]), entity["name"])
         domain, title = _routing_key(placement["domain"]), placement["topic"]
         _text(title)
-        matches = [d for d in layouts.values() if (d.entity.namespace, d.entity.entity_key, d.domain_key)
-                   == (entity.namespace, entity.entity_key, domain)]
+        matches = [d for d in layouts.values() if _document_scope(d) == (entity.namespace, entity.entity_key, domain)]
         require(len(matches) <= 1, "AMBIGUOUS_GOLD_DOCUMENT")
         layout = matches[0] if matches else GoldDocumentLayout(
             GoldDocumentVersion(new_document_id(), 1), entity.display_name, entity, domain)
-        topics = [t for t in layout.topics if _normalized(t.title).casefold() == _normalized(title).casefold()]
+        topics = [t for t in layout.topics if _topic_name(t.title) == _topic_name(title)]
         require(len(topics) <= 1, "AMBIGUOUS_GOLD_TOPIC")
         topic = topics[0] if topics else GoldTopic(new_topic_id(), title,
                                                   max((t.position for t in layout.topics), default=-1) + 1)
@@ -115,8 +123,16 @@ def validate_add_reuse(before, after, source, affected, check, *, source_ids=Non
     check(type(affected) is tuple and all(type(i) is str for i in affected) and bool(affected)
           and affected == tuple(sorted(set(affected))) and set(affected) <= primary.keys(), "GOLD_AFFECTED_IDS")
     changed = set()
+    scopes = Counter(_document_scope(doc) for doc in after.documents)
     for doc in after.documents:
         prior = original.get(doc.document_id)
+        if prior is None:
+            check(scopes[_document_scope(doc)] == 1, "AMBIGUOUS_GOLD_DOCUMENT")
+        existing_topics = {topic.topic_id for topic in prior.topics} if prior else set()
+        topic_names = Counter(_topic_name(topic.title) for topic in doc.topics)
+        for topic in doc.topics:
+            if topic.topic_id not in existing_topics:
+                check(topic_names[_topic_name(topic.title)] == 1, "AMBIGUOUS_GOLD_TOPIC")
         retained = {u.knowledge_id: u for u in prior.units} if prior else {}
         after_units = {u.knowledge_id: u for u in doc.units}
         check(retained.keys() <= after_units.keys(), "GOLD_UNIT_REMOVED")
@@ -177,9 +193,10 @@ def prepare_blocks(video_id, load_source, *, bronze_config, agent=None, gold_con
     try:
         require(type(integration_config) is IntegrationConfig, "CONFIGURATION")
         source = load_source(video_id, **source_configs)
+        silver_config = source_configs.get("silver_config", DEFAULT_SILVER_CONFIG)
+        verify_bronze_lineage(source, bronze_config, silver_config)
         if not source.item_ids:
             return NoUsefulGoldKnowledge(source.reference)
-        verify_bronze_lineage(source, bronze_config, source_configs.get("silver_config", DEFAULT_SILVER_CONFIG))
         evidence = load_source_audit_input(video_id, **{k: v for k, v in source_configs.items() if k != "config"})
         require(evidence.provenance == source.artifact.provenance
                 and evidence.validated_sections == source.artifact.validated_sections, "SOURCE_CHANGED")
@@ -222,6 +239,7 @@ def prepare_blocks(video_id, load_source, *, bronze_config, agent=None, gold_con
                 affected.add(_block(block, source.reference, allowed, observed, layouts, units))
         phase, section_id = "INPUT", None
         require(load_source(video_id, **source_configs) == source, "SOURCE_CHANGED")
+        verify_bronze_lineage(source, bronze_config, silver_config)
         if not affected:
             return NoUsefulGoldKnowledge(source.reference)
         phase = "APPLICATION"

@@ -203,6 +203,41 @@ class SimpleGoldTests(unittest.TestCase):
         self.assertEqual(agent.requests, [])
         self.assertEqual(core.load_gold_history(self.gold).integrations, (first.integration,))
 
+    def test_empty_proposal_cannot_hide_bronze_change_during_provider_exchange(self):
+        bronze = core.BronzeConfig(self.root / "A" / "bronze")
+        path = core.canonical_bronze_path("A", bronze)
+        before = core.load_gold_history(self.gold)
+
+        def lose_original(_):
+            path.unlink()
+            return []
+
+        with self.assertRaises(core.GoldHistoryError) as caught:
+            self.integrate("A", ScriptedBlocks([], lose_original))
+        self.assertEqual((caught.exception.code, caught.exception.phase), ("BRONZE_LINEAGE", "INPUT"))
+        self.assertEqual(core.load_gold_history(self.gold), before)
+
+    def test_direct_commit_rejects_new_ambiguous_documents_and_topics(self):
+        first = self.integrate("A", ScriptedBlocks(self.add("Useful Gold."), []))
+        prepared = self.prepare("B", ScriptedBlocks(self.add("A second contribution."), []))
+        original, = prepared.base_snapshot.documents
+        updated, = prepared.candidate_snapshot.documents
+        old_topic, = original.topics
+        new_item = next(u for u in updated.units if u.knowledge_id not in first.integration.affected_knowledge_ids)
+        new_member = replace(updated.topics[0].units[-1], position=0)
+        duplicate_topic = core.GoldTopic(core.new_topic_id(), " charm ", 1, (new_member,))
+        second_document = core.GoldDocument(core.GoldDocumentVersion(core.new_document_id(), 1), original.title,
+            original.entity, original.domain_key, (duplicate_topic,), (new_item,))
+        same_document_with_duplicate_topic = replace(updated, topics=(old_topic, duplicate_topic))
+        before = core.load_gold_history(self.gold)
+        for documents, code in (((original, second_document), "AMBIGUOUS_GOLD_DOCUMENT"),
+                                ((same_document_with_duplicate_topic,), "AMBIGUOUS_GOLD_TOPIC")):
+            with self.subTest(code=code), self.assertRaises(core.GoldHistoryError) as caught:
+                core.commit_prepared_integration(replace(prepared, candidate_snapshot=core.GoldSnapshot(documents)),
+                    gold_config=self.gold, bronze_config=core.BronzeConfig(self.root / "B" / "bronze"), **self.configs["B"])
+            self.assertEqual(caught.exception.code, code)
+            self.assertEqual(core.load_gold_history(self.gold), before)
+
     def test_missing_source_reports_input_phase(self):
         core.canonical_source_knowledge_path("A", self.configs["A"]["config"]).unlink()
         with self.assertRaises(core.GoldHistoryError) as caught:
