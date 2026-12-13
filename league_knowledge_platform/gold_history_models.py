@@ -12,6 +12,7 @@ from .gold_store import GoldSnapshotReference
 from .gold_document_models import GoldStorageError
 from .selection_models import SemanticCallMetadata
 from .gold_integration_models import validated_diagnostics
+from .source_knowledge import _canonical_source_knowledge_relative_path
 
 HISTORY_SCHEMA_VERSION = 1
 EVENT_SCHEMA_VERSION = 1
@@ -275,6 +276,10 @@ class GoldSourceIntegrationRecord:
                             (self.base_reference, GoldSnapshotReference), (self.result_reference, GoldSnapshotReference)):
             check(type(value) is kind, "REFERENCE")
             replace(value)
+        version(self.source_reference.schema_version)
+        version(self.source_reference.audit_contract_version)
+        check(self.source_reference.relative_path == _canonical_source_knowledge_relative_path(
+            self.source_reference.source_id), "SOURCE_PATH")
         digest(self.base_sha256)
         digest(self.candidate_sha256)
         strings(self.affected_knowledge_ids)

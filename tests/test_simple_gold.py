@@ -377,15 +377,18 @@ class SimpleGoldTests(unittest.TestCase):
         self.assertEqual(core.load_gold_history(self.gold).integrations, (*before.integrations, committed.integration))
         self.assertEqual(core.load_gold_snapshot(self.gold).snapshot, prepared.candidate_snapshot)
 
-    def select_unchecked_history(self, forged):
+    def select_unchecked_history(self, forged, *, source_reference=None):
         before = core.load_gold_history(self.gold)
         routes = {document.document_id: document.document_id for document in forged.candidate_snapshot.documents}
         target = core.stage_gold_snapshot(forged.candidate_snapshot, config=self.gold, base=forged.base_reference,
                                           routes=routes).reference
         record = _source_record(forged, target, "2026-01-01T00:00:00+00:00")
+        encoded = record_document(record)
+        if source_reference is not None:
+            encoded["source_reference"] = record_document(source_reference)
         identity = "f" * 32
         content = encode_history(history_node(identity, before.reference, forged.base_reference, target,
-            record.base_sha256, record.candidate_sha256, record_document(record)))
+            record.base_sha256, record.candidate_sha256, encoded))
         fs.write_exclusive(history_path(self.gold, identity), content)
         reference = GoldHistoryReference(identity, sha256(content).hexdigest())
         selector = encode_history(coordinated_selector(target, reference))
@@ -400,6 +403,35 @@ class SimpleGoldTests(unittest.TestCase):
             core.load_gold_history(self.gold)
         self.assertEqual(caught.exception.code, "GOLD_DOCUMENT_VERSION")
         self.assertEqual((self.gold.root / "CURRENT.json").read_bytes(), selector)
+
+    def test_selected_history_rejects_incompatible_v2_source_references_before_replay(self):
+        cases = (("schema_version", 99, "HISTORY_VERSION"),
+                 ("audit_contract_version", 99, "HISTORY_VERSION"),
+                 ("relative_path", "youtube/id-42.json", "SOURCE_PATH"))
+        for field, value, code in cases:
+            with self.subTest(field=field):
+                self.gold = core.GoldConfig(self.root / field)
+                core.initialize_gold_integration_store(self.gold)
+                prepared = self.prepare("A", ScriptedBlocks(self.add("Preserve Charm against Zed."), []))
+                document, = prepared.candidate_snapshot.documents
+                unit, = document.units
+                provenance, = unit.provenance
+                self.assertNotEqual(getattr(prepared.source_reference, field), value)
+                incompatible = replace(prepared.source_reference, **{field: value})
+                altered = replace(unit, provenance=(replace(provenance, source_knowledge_artifact=incompatible),))
+                forged = replace(prepared, candidate_snapshot=core.GoldSnapshot((replace(document, units=(altered,)),)))
+                self.select_unchecked_history(forged, source_reference=incompatible)
+                before = {path: path.read_bytes() for path in self.gold.root.rglob("*") if path.is_file()}
+
+                with self.assertRaises(core.GoldHistoryError) as caught:
+                    core.load_gold_history(self.gold)
+                self.assertEqual(caught.exception.code, code)
+                agent = ScriptedBlocks(self.add("A second integration for the same source."), [])
+                with self.assertRaises(core.GoldHistoryError) as caught:
+                    self.integrate("A", agent)
+                self.assertEqual(caught.exception.code, code)
+                self.assertEqual(agent.requests, [])
+                self.assertEqual({path: path.read_bytes() for path in self.gold.root.rglob("*") if path.is_file()}, before)
 
     def test_direct_commit_requires_exact_reuse_but_preserves_historical_duplicates(self):
         first = self.prepare("A", ScriptedBlocks(self.add("Use  a block."), []))
