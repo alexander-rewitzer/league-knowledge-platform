@@ -25,10 +25,15 @@ from .source_audit_models import (
 )
 
 
-def canonical_source_knowledge_path(video_id, config=DEFAULT_SOURCE_AUDIT_CONFIG):
+def _canonical_source_knowledge_relative_path(video_id):
     _require_video_id(video_id)
+    return f"youtube/id-{video_id.encode('ascii').hex()}.json"
+
+
+def canonical_source_knowledge_path(video_id, config=DEFAULT_SOURCE_AUDIT_CONFIG):
+    relative_path = _canonical_source_knowledge_relative_path(video_id)
     config.__post_init__()
-    return resolved_source_path(config.root) / "youtube" / f"id-{video_id.encode('ascii').hex()}.json"
+    return resolved_source_path(config.root) / relative_path
 
 
 def candidate_document(candidate):

@@ -11,7 +11,7 @@ from .gold_store import GoldSnapshotReference
 from .gold_application import UnitEffect, DocumentEffect, IntegrationEffects
 from .gold_history_models import (
     GoldHistoryError, GoldChangeEvent, GoldEventType, GoldIntegrationRecord,
-    GoldOperationAudit, GoldCreatedPlacement, GoldRoundAudit, check,
+    GoldOperationAudit, GoldCreatedPlacement, GoldRoundAudit, GoldSourceIntegrationRecord, check,
 )
 from .selection_models import SemanticCallMetadata
 
@@ -95,10 +95,16 @@ def _event(value):
 def decode_integration_record(value):
     try:
         original = value
-        value = dict(keys(value, GoldIntegrationRecord))
+        kind = GoldSourceIntegrationRecord if type(value) is dict and value.get("schema_version") == 2 else GoldIntegrationRecord
+        value = dict(keys(value, kind))
         value["source_reference"] = GoldSourceArtifactReference(**keys(value["source_reference"], GoldSourceArtifactReference))
         for name in ("base_reference", "result_reference"):
             value[name] = GoldSnapshotReference(**keys(value[name], GoldSnapshotReference))
+        if kind is GoldSourceIntegrationRecord:
+            value["affected_knowledge_ids"] = tuple(array(value["affected_knowledge_ids"]))
+            result = kind(**value)
+            check(document(result) == original, "HISTORY_CANONICAL_VALUE")
+            return result
         value["source_item_ids"] = tuple(array(value["source_item_ids"]))
         value["operations"] = tuple(_audit(v) for v in array(value["operations"]))
         rounds = []

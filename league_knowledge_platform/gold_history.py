@@ -10,12 +10,13 @@ from .gold_document_models import GoldConfig
 from .gold_documents import validate_document_transition
 from .gold_store import _manifest, _read_selection, _read_selector, initialize_gold_store
 from .gold_application import logical_gold_hash
+from .gold_blocks import validate_add_reuse
 from .gold_models import GoldContractError, GoldSourceArtifactReference, _identity
 from .gold_store import GoldSnapshotReference
 from .gold_history_codec import keys, encode_history, decode_history_bytes, decode_integration_record
 from .gold_history_models import (
     GoldHistoryError, GoldHistoryCompatibilityError, GoldHistoryReference,
-    GoldIntegrationRecord, check, version, digest, date,
+    GoldIntegrationRecord, GoldSourceIntegrationRecord, check, version, digest, date,
 )
 from .gold_events import validate_audited_state, derive_gold_events
 
@@ -28,7 +29,8 @@ def history_errors():
         raise
     except GoldContractError as error:
         raise GoldHistoryError(error.code, phase=getattr(error, "phase", "HISTORY"),
-            rounds=getattr(error, "rounds", ()), diagnostics=getattr(error, "diagnostics", ())) from None
+            rounds=getattr(error, "rounds", ()), diagnostics=getattr(error, "diagnostics", ()),
+            section_id=getattr(error, "section_id", None)) from None
     except OSError:
         raise GoldHistoryError("HISTORY_FILESYSTEM") from None
     except (ValueError, TypeError, KeyError, AttributeError, IndexError, RecursionError):
@@ -58,7 +60,7 @@ class GoldHistorySnapshot:
     reference: GoldHistoryReference
     gold_reference: GoldSnapshotReference
     baseline_reference: GoldSnapshotReference
-    integrations: tuple[GoldIntegrationRecord, ...]
+    integrations: tuple[GoldIntegrationRecord | GoldSourceIntegrationRecord, ...]
 
     def get_integration(self, integration_id):
         _identity(integration_id, "integration")
@@ -67,15 +69,18 @@ class GoldHistorySnapshot:
                 return record
         raise GoldHistoryError("UNKNOWN_INTEGRATION")
 
-    def find_integration(self, source_reference, *, integration_contract_version=1):
-        version(integration_contract_version)
+    def find_integration(self, source_reference, *, integration_contract_version=None):
+        if integration_contract_version is not None and (type(integration_contract_version) is not int
+                                                          or integration_contract_version not in (1, 2)):
+            raise GoldHistoryCompatibilityError("HISTORY_VERSION")
         check(type(source_reference) is GoldSourceArtifactReference, "SOURCE_REFERENCE")
         replace(source_reference)
         key = (source_reference.source_type, source_reference.source_id, source_reference.relative_path)
         for record in self.integrations:
             prior = record.source_reference
             if (prior.source_type, prior.source_id, prior.relative_path) == key:
-                if prior != source_reference or record.integration_contract_version != integration_contract_version:
+                if prior != source_reference or (integration_contract_version is not None and
+                                                  record.integration_contract_version != integration_contract_version):
                     raise GoldHistoryCompatibilityError("REPLAY_SOURCE_COMPATIBILITY")
                 return record
         return None
@@ -168,9 +173,12 @@ def read_selected_history(config, selector, loaded):
                 sources.add(key)
                 validate_document_transition(before, after)
                 check(before != after or before_ref == after_ref, "NOOP_GOLD_MUTATION")
-                validate_audited_state(record, before, after)
-                check(record.events == derive_gold_events(record, before, after), "EVENT_DERIVATION")
-                check(bool(record.events), "MISSING_EVENTS")
+                if isinstance(record, GoldSourceIntegrationRecord):
+                    validate_add_reuse(before, after, record.source_reference, record.affected_knowledge_ids, check)
+                else:
+                    validate_audited_state(record, before, after)
+                    check(record.events == derive_gold_events(record, before, after), "EVENT_DERIVATION")
+                    check(bool(record.events), "MISSING_EVENTS")
                 for event in record.events:
                     check(event.event_id not in event_ids, "DUPLICATE_EVENT")
                     event_ids.add(event.event_id)

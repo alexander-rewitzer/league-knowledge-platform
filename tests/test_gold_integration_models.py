@@ -47,7 +47,7 @@ class IntegrationModelTests(unittest.TestCase):
     def test_new_public_preparation_exports_are_present_without_durable_api(self):
         import league_knowledge_platform as package
         for name in ('IntegrationPlan','PreparedIntegrationResult','prepare_gold_integration',
-                     'validate_prepared_integration','DeepSeekIntegrationAgent','DeepSeekIntegrationValidator'):
+                     'validate_prepared_integration','DeepSeekIntegrationAgent'):
             self.assertIn(name,package.__all__)
         self.assertEqual(len(package.__all__),len(set(package.__all__)))
         for name in ('commit_integration','replay_integration','IntegrationEvent'):

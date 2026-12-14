@@ -63,7 +63,8 @@ def validated_diagnostics(values):
 class IntegrationError(GoldContractError):
     """Content-free diagnostic carrying only completed semantic rounds."""
 
-    def __init__(self, code, *, phase="PREPARATION", rounds=(), diagnostics=()):
+    def __init__(self, code, *, phase="PREPARATION", rounds=(), diagnostics=(), section_id=None):
+        self.section_id = section_id if isinstance(section_id, str) and re.fullmatch(r"section-[0-9]+", section_id) else None
         self.phase, self.rounds = phase, tuple(rounds)
         self.diagnostics = validated_diagnostics(diagnostics)
         super().__init__(code)

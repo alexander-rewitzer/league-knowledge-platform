@@ -2,7 +2,11 @@
 
 **Status:** Accepted
 
-## Context
+## Current preparation contract
+
+The durable boundary still separates preparation from publication. New preparation proposes section-level blocks, checks their exact existing evidence and applies deterministic add/reuse against a pinned Gold snapshot. The atomic history records one successful source integration. Prior operation plans, semantic gates and events below describe the earlier contract and remain relevant to historical records.
+
+## Original decision context
 
 Semantic integration requires model judgments and corrective feedback. Canonical Gold publication and successful audit history require a separate durable boundary. Publishing a semantic candidate alone would leave no reliable evidence for replay or successful no-mutation integrations.
 

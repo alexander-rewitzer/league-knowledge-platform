@@ -1,5 +1,7 @@
 """Operation-attributed canonical differences; no independent structural mutations."""
 
+from legacy_gold_integration import prepare_gold_integration, validate_prepared_integration
+
 from dataclasses import replace
 from pathlib import Path
 import tempfile
@@ -10,8 +12,7 @@ from league_knowledge_platform import (
     GoldConfig, GoldCreatePayload, GoldNoChangePayload,
     GoldOperationKind, GoldProvenanceAddition, GoldSnapshot, GoldStatus, GoldUnitPlacement,
     IntegrationError, IntegrationOperationalError, IntegrationRound, PreparedIntegrationResult,
-    initialize_gold_store, load_gold_snapshot, prepare_gold_integration,
-    publish_gold_snapshot, stage_gold_snapshot, validate_prepared_integration,
+    initialize_gold_store, load_gold_snapshot, publish_gold_snapshot, stage_gold_snapshot,
 )
 from league_knowledge_platform.gold_application import integration_effects, logical_gold_hash
 from gold_integration_fixtures import BASE, BASE_REF, SUPPORT, FakeAgent, FakeValidator, evaluation, plan, source
@@ -166,7 +167,7 @@ class StructuralDeltaTests(unittest.TestCase):
             def bad(request):
                 return replace(plan(base_reference=request.inspection.reference),
                                proposed_layout=(replace(layout(), title="Forbidden"),))
-            with patch("league_knowledge_platform.gold_integration.load_integration_source",return_value=source()):
+            with patch("legacy_gold_integration.load_integration_source",return_value=source()):
                 with self.assertRaises(IntegrationOperationalError) as caught:
                     prepare_gold_integration("B", agent=FakeAgent([bad]), validator=FakeValidator(), gold_config=gold)
             self.assertEqual(caught.exception.code, "UNACCOUNTED_CANONICAL_DELTA")

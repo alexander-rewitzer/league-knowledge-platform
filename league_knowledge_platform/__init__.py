@@ -23,7 +23,7 @@ from .gold_integration_models import (
     PreparedIntegrationResult,
 )
 from .gold_integration import prepare_gold_integration, validate_prepared_integration
-from .deepseek_integration import DeepSeekIntegrationConfig, DeepSeekIntegrationAgent, DeepSeekIntegrationValidator
+from .deepseek_integration import DeepSeekIntegrationConfig, DeepSeekIntegrationAgent
 
 
 from .gold_inspection_models import (
@@ -205,6 +205,8 @@ from .gold_history import (
     GoldHistorySnapshot, load_gold_history, initialize_gold_integration_store, enable_gold_integration_history,
 )
 from .gold_commit import commit_prepared_integration, integrate_source_knowledge
+from .gold_blocks import NoUsefulGoldKnowledge, PreparedGoldBlocks
+from .gold_history_models import GoldSourceIntegrationRecord
 
 __all__ = [
     "EmbeddingAsset", "EmbeddingProfile", "RetrievalIndexConfig", "RetrievalIndexError",
@@ -216,14 +218,14 @@ __all__ = [
     "HISTORY_SCHEMA_VERSION", "EVENT_SCHEMA_VERSION", "DURABLE_INTEGRATION_CONTRACT_VERSION",
     "GoldHistoryError", "GoldHistoryCompatibilityError", "GoldCommitError", "GoldHistoryReference",
     "GoldEventType", "GoldChangeEvent", "GoldOperationAudit", "GoldRoundAudit", "GoldIntegrationRecord",
-    "GoldCommitResult", "GoldHistorySnapshot", "load_gold_history", "initialize_gold_integration_store",
+    "GoldCommitResult", "NoUsefulGoldKnowledge", "PreparedGoldBlocks", "GoldSourceIntegrationRecord", "GoldHistorySnapshot", "load_gold_history", "initialize_gold_integration_store",
     "enable_gold_integration_history", "commit_prepared_integration", "integrate_source_knowledge",
     "IntegrationConfig", "IntegrationPlan", "IntegrationIssue", "IntegrationGate",
     "IntegrationVerdict", "IntegrationGateEvaluation", "IntegrationEvaluation",
     "IntegrationRound", "IntegrationAgentRequest", "IntegrationValidatorRequest",
     "IntegrationError", "IntegrationOperationalError", "IntegrationValidationFailed",
     "PreparedIntegrationResult", "prepare_gold_integration", "validate_prepared_integration",
-    "DeepSeekIntegrationConfig", "DeepSeekIntegrationAgent", "DeepSeekIntegrationValidator",
+    "DeepSeekIntegrationConfig", "DeepSeekIntegrationAgent",
     "GoldDocumentStructure", "GoldEntityStructure", "GoldInspection", "GoldInspectionError",
     "GoldInspectionNotFoundError", "GoldInspectionRequestError", "GoldInspectionResult",
     "GoldProvenanceView", "GoldSearchMatch", "GoldSearchPage", "GoldStructureView",

@@ -12,6 +12,7 @@ from .gold_store import GoldSnapshotReference
 from .gold_document_models import GoldStorageError
 from .selection_models import SemanticCallMetadata
 from .gold_integration_models import validated_diagnostics
+from .source_knowledge import _canonical_source_knowledge_relative_path
 
 HISTORY_SCHEMA_VERSION = 1
 EVENT_SCHEMA_VERSION = 1
@@ -21,7 +22,8 @@ DURABLE_INTEGRATION_CONTRACT_VERSION = 1
 class GoldHistoryError(GoldStorageError):
     """Sanitized persistent-state or request error; never echoes stored content."""
 
-    def __init__(self, code, *, phase="HISTORY", rounds=(), diagnostics=()):
+    def __init__(self, code, *, phase="HISTORY", rounds=(), diagnostics=(), section_id=None):
+        self.section_id = section_id
         self.phase, self.rounds = phase, tuple(rounds)
         self.diagnostics = validated_diagnostics(diagnostics)
         super().__init__(code)
@@ -249,8 +251,53 @@ class GoldIntegrationRecord:
 
 
 @dataclass(frozen=True, slots=True)
+class GoldSourceIntegrationRecord:
+    """Minimal v2 source-level success in the existing selected history."""
+
+    schema_version: int
+    integration_contract_version: int
+    integration_id: str
+    timestamp: str
+    source_reference: GoldSourceArtifactReference
+    base_reference: GoldSnapshotReference
+    result_reference: GoldSnapshotReference
+    base_sha256: str
+    candidate_sha256: str
+    outcome: str
+    affected_knowledge_ids: tuple[str, ...]
+
+    def __post_init__(self):
+        check(type(self.schema_version) is int and self.schema_version == 2
+              and type(self.integration_contract_version) is int and self.integration_contract_version == 2,
+              "HISTORY_VERSION")
+        _identity(self.integration_id, "integration")
+        date(self.timestamp)
+        for value, kind in ((self.source_reference, GoldSourceArtifactReference),
+                            (self.base_reference, GoldSnapshotReference), (self.result_reference, GoldSnapshotReference)):
+            check(type(value) is kind, "REFERENCE")
+            replace(value)
+        version(self.source_reference.schema_version)
+        version(self.source_reference.audit_contract_version)
+        check(self.source_reference.relative_path == _canonical_source_knowledge_relative_path(
+            self.source_reference.source_id), "SOURCE_PATH")
+        digest(self.base_sha256)
+        digest(self.candidate_sha256)
+        strings(self.affected_knowledge_ids)
+        check(bool(self.affected_knowledge_ids) and self.affected_knowledge_ids == tuple(sorted(self.affected_knowledge_ids)),
+              "GOLD_AFFECTED_IDS")
+        for identity in self.affected_knowledge_ids:
+            _identity(identity)
+        check(self.outcome == ("ADDED_OR_SUPPORTED" if self.base_reference != self.result_reference else "REUSED_BLOCKS"),
+              "OUTCOME")
+
+    @property
+    def events(self):
+        return ()
+
+
+@dataclass(frozen=True, slots=True)
 class GoldCommitResult:
-    integration: GoldIntegrationRecord
+    integration: GoldIntegrationRecord | GoldSourceIntegrationRecord
     gold_reference: GoldSnapshotReference
     history_reference: GoldHistoryReference
     reused: bool

@@ -32,7 +32,7 @@ League of Legends therefore serves as the experimental domain rather than the pr
 
 The project does not start from a pre-structured knowledge base. Its preparation pipeline is intended to build and evolve knowledge from public unstructured source material, moving some interpretation and relationship-building work upstream. A structured target catalog identifies what to acquire; it is not the knowledge corpus.
 
-The **Core Knowledge Preparation** path is implemented from Source Acquisition through durable canonical Gold integration, with semantic validation, source provenance, append-only integration history, Change Events and idempotent replay. **Core V1 is not yet live-E2E accepted**; implementation and offline tests do not establish successful live acceptance.
+The **Core Knowledge Preparation** path is implemented from Source Acquisition through durable canonical Gold integration, with deterministic reference validation, source provenance, append-only integration history and idempotent replay. **Core V1 is not yet live-E2E accepted**; implementation and offline tests do not establish successful live acceptance.
 
 Retrieval & Answering V1 development proceeds **in parallel with Core closure**, using the existing Gold contracts. Deterministic Knowledge Catalog generation and immutable snapshot-bound reuse are implemented. The Retrieval Index, automatic agent-context injection/preflight and stateless multi-hop answering remain planned. The next research experiments are the RQ1 out-of-the-box systems benchmark and RQ2 fixed-size preparation comparison; generic preparation is deferred. See [Experimental Evaluation](#experimental-evaluation).
 Retrieval & Answering V1 development proceeds **in parallel with Core closure**, using the existing Gold contracts. Its derived Knowledge Catalog and incremental Retrieval Index are implemented; the stateless multi-hop agent remains planned. The next research experiments are the RQ1 out-of-the-box systems benchmark and RQ2 fixed-size preparation comparison; generic preparation is deferred. See [Experimental Evaluation](#experimental-evaluation).
@@ -110,9 +110,9 @@ The repository implements Source Acquisition through durable Bronze and source r
 | One-source consolidation, exact input accounting, seven-gate validation and reusable canonical source knowledge | [Audit](league_knowledge_platform/source_audit.py), [artifacts](league_knowledge_platform/source_knowledge.py), [API](#source-level-audit-and-refinement) |
 | Immutable Gold units, stable identities, source-item references, historical merge links and a strict in-memory codec | [Models](league_knowledge_platform/gold_models.py), [validation](league_knowledge_platform/gold_contract.py), [API](#versioned-gold-contract) |
 | Canonical Gold Markdown/metadata pairs, bounded layouts, structural pruning and atomic local snapshot publication | [Documents](league_knowledge_platform/gold_documents.py), [store](league_knowledge_platform/gold_store.py), [API](#canonical-gold-documents) |
-| Seven immutable integration operation contracts, pure structural validation and transient interchange | [Governance](league_knowledge_platform/gold_governance.py), [models](league_knowledge_platform/gold_governance_models.py), [API](#gold-integration-governance) |
-| Validated semantic Gold preparation with complete source-item accounting, eight-gate refinement and deterministic candidate-state construction | [Preparation](league_knowledge_platform/gold_integration.py), [API](#gold-integration-preparation) |
-| Durable integration identity, exact replay, eight Change Event types and coordinated Gold/history publication | [Commit](league_knowledge_platform/gold_commit.py), [history](league_knowledge_platform/gold_history.py), [API](#durable-gold-integration) |
+| Historical operation contracts, structural validation and transient interchange | [Governance](league_knowledge_platform/gold_governance.py), [models](league_knowledge_platform/gold_governance_models.py), [API](#gold-integration-governance) |
+| Context-rich Gold block preparation with deterministic evidence and candidate validation | [Preparation](league_knowledge_platform/gold_integration.py), [API](#gold-integration-preparation) |
+| Durable source integration identity, exact replay and atomic Gold/history publication with historical event reads | [Commit](league_knowledge_platform/gold_commit.py), [history](league_knowledge_platform/gold_history.py), [API](#durable-gold-integration) |
 | Snapshot-bound read-only Gold unit/document/topic/provenance inspection and bounded lexical search | [Inspection](league_knowledge_platform/gold_inspection.py), [API](#read-only-gold-inspection) |
 | Complete deterministic in-memory Gold hierarchy catalog, reusable against its pinned snapshot | [Catalog](league_knowledge_platform/knowledge_catalog.py), [API](#knowledge-catalog) |
 | Incremental SQLite vector projection, explicit rebuild and immutable exact-search sessions | [Index](league_knowledge_platform/retrieval_index.py), [API](#derived-retrieval-index) |
@@ -154,7 +154,7 @@ flowchart LR
 
 Agents produce structured intermediate artifacts. Explicit validators outside the generating agent's decision determine stage pass/fail. Failed validation returns structured feedback for corrective iteration; progression occurs only after validation succeeds. Validation is a control mechanism, not a guarantee of factual correctness.
 
-Knowledge Integration preparation inspects relevant existing Gold knowledge and propose governed changes while preserving provenance and contradictions. The implemented [governance contracts](#gold-integration-governance) define `NO_CHANGE`, `CREATE`, `ENRICH`, `REWRITE`, `MERGE`, `LINK`, and `FLAG_CONFLICT`; semantic planning, eight-gate validation and deterministic candidate construction are now available through [Gold integration preparation](#gold-integration-preparation). The prepared result stays in memory until the separate durable commit API validates and publishes it. V1 excludes autonomous destructive deletion. The [Gold contract](#versioned-gold-contract) defines valid structural state and [document storage](#canonical-gold-documents) provides paired persistence; the separate durable layer supplies integration identity, replay/history, Change Events and atomic Gold/history publication.
+Gold integration uses persisted semantic sections and audited source items to prepare contextual blocks. Application code validates evidence, then adds a block to a meaningful topic or reuses an exact existing block with additional support. The [durable Gold layer](#durable-gold-integration) atomically publishes accepted Gold and a source-level success record. Older operation and event records remain readable.
 
 ## Experimental Evaluation
 
@@ -222,8 +222,8 @@ See [V1 scope](docs/scope.md), [architecture](docs/architecture.md), and the [ar
 | Implemented | Canonical Gold document pairs, bounded structure and atomic local snapshot storage |
 | Implemented | Integration governance contracts and pure operation validation; no semantic operation selection or execution |
 | Implemented | Read-only canonical Gold inspection and lexical candidate search bound to one validated snapshot |
-| Implemented | Adaptive Gold integration preparation, eight-gate validation/refinement and deterministic candidate Gold |
-| Implemented | Durable canonical Gold commit, append-only integration history, Change Events and replay |
+| Implemented | Section-based Gold add/reuse, deterministic validation and atomic source integration |
+| Implemented | Durable canonical Gold commit, append-only source integration history and replay |
 | Pending — Core acceptance | Final live-E2E acceptance of the implemented Core Knowledge Preparation path; Core V1 is not yet accepted |
 | Implemented — Retrieval foundation | Deterministic full Knowledge Catalog generation, immutable encoding and snapshot-bound reuse |
 | Parallel development — Retrieval V1 | Planned incremental Retrieval Index, automatic initial Catalog injection/preflight and stateless multi-hop retrieval/answering over stable Gold contracts |
@@ -645,9 +645,11 @@ loaded = load_gold_snapshot(config)  # read-only; validates complete selected st
 
 The store uses `CURRENT.json` and hash-checked manifests under `snapshots/<storage-id>/`. Interrupted staging stays unselected. A publication error after selector replacement can leave the new complete state visible; reload to determine the outcome. Missing/corrupt canonical files fail explicitly. There is no automatic repair, snapshot cleanup or history query. Paths are application-owned, validated against traversal/aliases/collisions and checked for symlink/junction escape. Local filesystem ownership is required.
 
-These are structural storage primitives. Semantic candidate construction is implemented separately in [Gold preparation](#gold-integration-preparation). The separate durable commit API coordinates Gold and Change Events using unselected staging and one atomic selector. Legacy standalone publication is refused after explicit coordinated-history initialization. Index synchronization is available separately; automatic orchestration remains planned. See the [canonical-document decision](docs/adr/015-canonical-gold-documents.md).
+These are structural storage primitives. Semantic candidate construction is implemented separately in [Gold preparation](#gold-integration-preparation). The separate durable commit API coordinates Gold and history using unselected staging and one atomic selector. Legacy standalone publication is refused after explicit coordinated-history initialization. Index synchronization is available separately; automatic orchestration remains planned. See the [canonical-document decision](docs/adr/015-canonical-gold-documents.md).
 
 ## Gold integration governance
+
+The operation vocabulary below documents the earlier preparation contract. Historical records retain those meanings. New integration uses [section-based add/reuse](#gold-integration-preparation).
 
 The [governance API](league_knowledge_platform/gold_governance.py) validates transient operation intents against caller-verified source references and an explicit Gold snapshot. It does not choose an operation, judge semantic truth or write Gold.
 
@@ -686,7 +688,7 @@ The strict versioned codec is transient interchange/test infrastructure. It crea
 
 `GOLD_GOVERNANCE_RULES` exposes reusable semantic distinctions for integration prompts and validators. Structural checks cover IDs, target status, source membership, placement, relation closure and provenance retention. They cannot establish semantic equivalence, substantive enrichment, complete knowledge preservation or appropriate operation choice.
 
-Existing support and relations can be recognized without deriving mutation or event behavior. The separate preparation service owns complete source-item accounting, semantic validation and deterministic candidate construction. The separate durable commit layer owns final stale-base verification and actual events. `NO_CHANGE` remains an operation: actual provenance additions use `PROVENANCE_ADDED`, while literal no-mutation success uses `NO_CHANGE_RECORDED`. Deterministic empty-source preparation requires no fabricated operation; durable successful replay belongs to the separate commit layer.
+Existing support and relations can be recognized without deriving mutation or event behavior. The historical preparation service owned complete source-item accounting, semantic validation and deterministic candidate construction. Its durable commit layer recorded events and verified the base. `NO_CHANGE` remains an operation: actual provenance additions use `PROVENANCE_ADDED`, while literal no-mutation success uses `NO_CHANGE_RECORDED`. Deterministic empty-source preparation requires no fabricated operation; durable successful replay belongs to the separate commit layer.
 
 ## Read-only Gold inspection
 
@@ -776,85 +778,29 @@ Run `python tools/qualify_retrieval.py --gold-root <root> --cases <reviewed-case
 
 ## Gold integration preparation
 
-The [preparation API](league_knowledge_platform/gold_integration.py) consumes one compatible canonical source-knowledge artifact and an existing initialized Gold store. It returns a complete immutable `PreparedIntegrationResult` in memory. **Prepared is not integrated:** this API does not allocate an integration identity, record successful history, perform durable replay, persist Change Events or advance `CURRENT.json`.
+Preparation reads the compatible canonical source artifact, validated semantic sections and their original transcript evidence. It pins a Gold snapshot and requests compact block proposals for eligible CONTENT sections. A block can consolidate related statements and cite several canonical source items. Unused items do not block integration. Source references resolve through the existing canonical artifacts to the original transcript and time spans.
 
-```python
-from league_knowledge_platform import (
-    DeepSeekIntegrationAgent, DeepSeekIntegrationValidator,
-    GoldConfig, IntegrationConfig, prepare_gold_integration,
-)
+Application code assigns stable identities, validates references and placements, and builds the complete candidate. Exact normalized text in the same topic can reuse an existing active block and add support. Other supported blocks are appended. Existing knowledge, organization and historical identities remain intact. Independently supported conflicts and redundancy may remain.
 
-# DEEPSEEK_API_KEY is runtime/environment configuration, never a service default.
-with DeepSeekIntegrationAgent() as agent, DeepSeekIntegrationValidator() as validator:
-    prepared = prepare_gold_integration(
-        "VIDEO_ID", agent=agent, validator=validator,
-        gold_config=GoldConfig("data/gold"),
-        integration_config=IntegrationConfig(),
-    )
-
-print(prepared.outcome, prepared.would_change_gold)
-# Inspect the proposal; this has not published any Gold or durable success.
-```
-
-For knowledge-bearing inputs, one read-only inspection session pins snapshot X. The Agent receives all incoming item statements, evidence references and source conflicts, the seven governance rules, relevant observed Gold, and a bounded read-only inspection interface. It can request more context through existing inspection methods; it never receives the whole corpus automatically. New declaration aliases are resolved into application-owned stable IDs. The complete transient plan retains the exact source reference/hash and X, complete desired unit states and affected document layouts. Source-item accounting is derived from operation references; no incoming item may disappear.
-
-The Agent declares semantic source-item associations. Application code constructs canonical provenance from those associations and the operation's required preserved support. Additional incoming support and explicitly selected inspected support remain available. New conflict claims declare their own contributing items, while NO_CHANGE adds provenance only for explicitly associated targets. These references still pass the existing governance and semantic Validator checks.
-
-A separate Validator evaluates exactly eight binary gates: source grounding, source-item coverage, target correctness, knowledge preservation, conflict handling, provenance completeness, structural validity and operation appropriateness. Application code requires eight PASS verdicts. REJECT returns actionable identified feedback; refinement receives the original source, same X and complete previous plan. At most three completed valid plan/evaluation pairs count as semantic rounds. Operational/provider/schema/context failures abort explicitly without consuming a failed round or retrying silently. Three semantic rejections raise `IntegrationValidationFailed` with `INTEGRATION_VALIDATION_FAILED`.
-
-After PASS, pure deterministic application constructs and validates the complete candidate Gold state. It preserves identity, support, directional relations, conflicts and historical merged records, prunes empty organizational containers, determines affected document versions and round-trips every Markdown/metadata pair in memory. Incompatible overlapping complete replacements fail rather than choosing semantic precedence. Every canonical difference must follow an accepted operation: existing document/topic metadata and surviving placements remain unchanged; only required new-unit placement and deterministic merge pruning may alter structure. Unaccounted differences fail with `UNACCOUNTED_CANONICAL_DELTA`, including after semantic PASS. The result retains the plan, completed rounds, base/candidate snapshots and logical hashes, source-item accounting, unit/document before-after effects, new provenance/relations, merges/conflicts and optional run context. `validate_prepared_integration` reconstructs these invariants; it is not proof of canonical source compatibility or durable success for a future caller.
-
-`PREPARED_CHANGE` means candidate Gold differs from the base. `PREPARED_NO_CHANGE` means semantic processing accepted a literal no-op. A valid empty `NO_SOURCE_KNOWLEDGE` input takes a deterministic fast path: no semantic search, Agent, Validator, invented plan or round; candidate equals base. A semantic NO_CHANGE with new support instead prepares a provenance mutation. Preparation emits neither `PROVENANCE_ADDED` nor `NO_CHANGE_RECORDED`.
-
-Central non-secret defaults allow 24 inspection calls and 2 MiB of cumulative serialized observations per operation; the Agent's observations and derived support catalog must also fit that inspection budget. Up to 8 Agent exchanges per round, 32768/16384 Agent/Validator output tokens, 10/120-second connect/read timeouts and 4 MiB responses apply. Capacity exhaustion is explicit; source and Gold content are not silently truncated. Use `IntegrationConfig` and `DeepSeekIntegrationConfig` for technical overrides. Provider sessions disable HTTP retries and use versioned prompts; automated tests use fake roles and synthetic HTTP only.
-
-Plan-level provenance-preservation failures carry bounded `diagnostics` with the rejecting operation index/type, hashed identities and missing-reference hashes/counts. Preparation and durable-integration error wrappers retain these diagnostics with their phase and completed rounds. Diagnostics contain no knowledge content or raw provider response and do not trigger automatic retries.
-
-The [durable commit layer](#durable-gold-integration) checks successful replay before preparation, verifies source/history consistency and confirms exact current base X immediately before committing. Stale results require fresh inspection/preparation, not repair or silent rebase. Component availability does not establish end-to-end Core Pipeline acceptance. See the [preparation boundary decision](docs/adr/016-gold-integration-preparation.md).
+An invalid later section aborts preparation. A valid response with zero useful blocks returns `NO_USEFUL_KNOWLEDGE`. Neither outcome publishes partial Gold or successful history. Provider errors report a phase, trusted section ID where available and a sanitized condition such as malformed JSON, invalid evidence, incomplete output or a capacity limit.
 
 ## Durable Gold integration
 
-The [commit API](league_knowledge_platform/gold_commit.py) composes canonical source admission, existing semantic preparation and deterministic Gold publication. It adds a durable successful `integration_id`, exact replay and eight append-only event types. Preparation alone remains noncanonical. These explicit component APIs do not add automatic acquisition-to-curation orchestration or establish end-to-end Core Pipeline acceptance.
-
 ```python
-from league_knowledge_platform import (
-    DeepSeekIntegrationAgent, DeepSeekIntegrationValidator, GoldConfig,
-    initialize_gold_integration_store, integrate_source_knowledge, load_gold_history,
-)
+from league_knowledge_platform import DeepSeekIntegrationAgent, NoUsefulGoldKnowledge, integrate_source_knowledge
 
-config = GoldConfig("data/gold")
-# Explicit opt-in, including an exact legacy selector backup for existing stores.
-initialize_gold_integration_store(config)
-with DeepSeekIntegrationAgent() as agent, DeepSeekIntegrationValidator() as validator:
-    result = integrate_source_knowledge(
-        "VIDEO_ID", gold_config=config, agent=agent, validator=validator,
-    )
-print(result.integration.integration_id, result.reused)
-history = load_gold_history(config)
-events = history.query_events(integration_id=result.integration.integration_id)
+with DeepSeekIntegrationAgent() as agent:
+    result = integrate_source_knowledge(video_id, gold_config=gold_config, agent=agent, **source_configs)
+
+if isinstance(result, NoUsefulGoldKnowledge):
+    print(result.outcome)
+else:
+    print(result.integration.integration_id, result.reused)
 ```
 
-The first invocation may make semantic provider calls. A compatible recorded success is returned before preparation, with the original ID/events and zero Agent/Validator calls, writes or duplicate provenance. Exact source identity, locator, hash and compatible contract must match; malformed upstream state or inconsistent Gold/history fails instead of silently reintegrating. Later valid audited Gold evolution does not invalidate an earlier success.
+Initialize or explicitly enable coordinated history on the intended Gold store first. The durable API checks exact successful replay before preparing any new blocks. A compatible replay returns the original integration and performs no additional model work or writes. A new prepared result must still match the exact canonical source and current Gold base before the local publication guard selects the complete candidate and its history node in one atomic operation. A stale result fails explicitly. Useful reuse can succeed while leaving existing Gold bytes unchanged.
 
-`commit_prepared_integration(prepared, gold_config=config)` alternatively consumes the original validated in-memory result. It rechecks canonical source compatibility and the exact base X under the local publication guard immediately before committing. `STALE_PREPARED_INTEGRATION` requires fresh inspection/preparation; there is no repair or rebase. Source configurations accepted by preparation can also be passed to these APIs. No provider call occurs inside the commit guard.
-
-Explicit initialization creates selector version 2; existing Gold/document/manifest schemas stay unchanged. `CURRENT.json` selects both immutable Gold pairs and a hash-linked history head in one atomic replacement. All selected files are flushed and validated first. Literal no-op/empty-source success appends history while retaining the same Gold reference, pair bytes and document versions. Legacy selector version 1 remains supported, but standalone `publish_gold_snapshot` is refused in coordinated mode. The opt-in baseline records no invented historical integrations. Retain its exact legacy selector backup; restoring it after subsequent commits would discard recorded success and is not a normal rollback.
-
-| Durable event | Audited effect |
-| --- | --- |
-| `KNOWLEDGE_CREATED` | Actual new stable knowledge identity and placement. |
-| `KNOWLEDGE_ENRICHED` / `KNOWLEDGE_REWRITTEN` | Accepted operation and affected existing identity. |
-| `KNOWLEDGE_MERGED` | Survivor, retired identities and preserved history. |
-| `RELATION_ADDED` | Actual new directed relation. |
-| `CONFLICT_FLAGGED` | Involved claims and unresolved conflict reason. |
-| `PROVENANCE_ADDED` | Actual new support atom, including semantic NO_CHANGE with new support. |
-| `NO_CHANGE_RECORDED` | Durable literal no-mutation success; reason `NO_SOURCE_KNOWLEDGE` distinguishes the empty-input fast path. |
-
-Every event resolves through its owning integration record to exact source/hash, contributing item/operation IDs, applicable model/prompt/run context and affected-unit before/after values. `effect_index` identifies the corresponding provenance/relation addition in that record's effects. Document versions/hashes attribute required placement or pruning to originating operation events; there is no structural event or autonomous deletion. Pure no-op and empty-input success fabricate neither document changes nor semantic metadata. Mixed integrations retain full item accounting without a redundant whole-integration no-change event.
-
-`load_gold_history` returns a pinned immutable view. `get_integration`, `find_integration`, `query_events` and `event_unit_changes` perform no later I/O. Query filters support integration ID, stable knowledge ID (including merged identities), source ID/exact reference and inclusive UTC `since`/`until`; order is timestamp, commit sequence, then event ordinal. Each load verifies the complete selected chain and every referenced Gold snapshot, actual effects and deterministic event derivation. Missing/corrupt/unsupported history fails explicitly, including during replay and ordinary Gold reads. No automatic migration, scanning-based recovery or history reconstruction is performed.
-
-Only the selected chain is canonical. Interrupted unselected staging is ignored; after a selector-replacement error, reload determines whether a complete success is visible. A proven complete success can be returned, otherwise the operation fails explicitly and a compatible retry consults durable replay. Keep immutable historical snapshots and history nodes; no cleanup/index/SQL/broker is introduced. Full-chain validation favors auditability over large-corpus performance. The supported local filesystem/OS atomicity assumptions remain those of the Gold store. See [ADR 017](docs/adr/017-durable-gold-integration.md).
+New successes retain the exact source reference, integration identity, base and result references, and affected Gold IDs. Historical records and detailed events remain readable as recorded. No-useful results and technical failures publish no successful integration record. The Knowledge Catalog and Retrieval Index continue to consume the same canonical snapshot interfaces. Live Core acceptance remains pending.
 
 ## Resumable acquisition runs
 

@@ -1,5 +1,9 @@
 """Canonical input, portable routing and replay membership regressions, offline only."""
 
+from legacy_gold_integration import prepare_gold_integration
+from legacy_gold_integration import commit_prepared_integration
+from legacy_gold_integration import integrate_source_knowledge
+
 from contextlib import contextmanager
 from dataclasses import replace
 from hashlib import sha256
@@ -12,10 +16,8 @@ from unittest.mock import patch
 
 from league_knowledge_platform import (
     GoldConfig, GoldHistoryError, GoldNoChangePayload, GoldProvenance, GoldSnapshot,
-    SourceAuditConfig, commit_prepared_integration, enable_gold_integration_history,
-    initialize_gold_integration_store, initialize_gold_store, integrate_source_knowledge,
-    load_gold_history, load_gold_snapshot, prepare_gold_integration,
-    process_source_knowledge, publish_gold_snapshot, stage_gold_snapshot,
+    SourceAuditConfig, enable_gold_integration_history,
+    initialize_gold_integration_store, initialize_gold_store, load_gold_history, load_gold_snapshot, process_source_knowledge, publish_gold_snapshot, stage_gold_snapshot,
 )
 from league_knowledge_platform import _gold_filesystem as filesystem
 from league_knowledge_platform.gold_events import derive_gold_events
@@ -146,7 +148,7 @@ class GoldCommitCompatibilityTests(unittest.TestCase):
         process_source_knowledge('A', validator_capability=SourceValidator([validator_evaluation()]), **configs)
         configs.pop('config')
         with working_directory(self.root / 'data-empty'), \
-                patch('league_knowledge_platform.gold_commit.prepare_gold_integration', wraps=prepare_gold_integration) as prepare:
+                patch('legacy_gold_integration.prepare_gold_integration', wraps=prepare_gold_integration) as prepare:
             first = integrate_source_knowledge('A', gold_config=self.gold, **configs)
             before = files(self.gold.root)
             replay = integrate_source_knowledge('A', gold_config=self.gold, **configs)
@@ -200,7 +202,7 @@ class GoldCommitCompatibilityTests(unittest.TestCase):
     def test_replay_rejects_rehashed_empty_success_for_a_nonempty_canonical_source(self):
         self.seed_inconsistent_empty_success()
         before = files(self.gold.root)
-        with patch('league_knowledge_platform.gold_commit.prepare_gold_integration', side_effect=AssertionError):
+        with patch('legacy_gold_integration.prepare_gold_integration', side_effect=AssertionError):
             with self.assertRaises(GoldHistoryError) as caught:
                 integrate_source_knowledge('B', gold_config=self.gold, **self.configs)
         self.assertEqual(caught.exception.code, 'SOURCE_COMPATIBILITY')
@@ -297,7 +299,7 @@ class GoldCommitCompatibilityTests(unittest.TestCase):
         self.select_rehashed(altered)
         self.assertEqual(load_gold_history(self.gold).integrations, (altered,))
         before = files(self.gold.root)
-        with patch('league_knowledge_platform.gold_commit.prepare_gold_integration', side_effect=AssertionError):
+        with patch('legacy_gold_integration.prepare_gold_integration', side_effect=AssertionError):
             with self.assertRaises(GoldHistoryError) as caught:
                 integrate_source_knowledge('A', gold_config=self.gold, **configs)
         self.assertEqual(caught.exception.code, 'SOURCE_COMPATIBILITY')

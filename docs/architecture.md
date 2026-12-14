@@ -91,10 +91,8 @@ flowchart TD
     AU --> SK["Canonical SourceKnowledgeArtifact"]
     NS -. "Explicit empty-source audit" .-> AU
     SK --> K["Read-only Existing-Knowledge Inspection"]
-    K --> I["Integration Agent: complete plan"]
-    I --> A["Eight-gate Integration Validator"]
-    A -- "Needs correction" --> I
-    A -- "Eight PASS" --> W["Deterministic candidate Gold construction"]
+    K --> I["Propose contextual blocks with evidence"]
+    I --> W["Validate references and build an add/reuse candidate"]
     W --> P["Noncanonical prepared result bound to X"]
     P --> C["Durable commit: exact-base check and history"]
     C --> G["Updated Canonical Gold Knowledge"]
@@ -126,11 +124,11 @@ Gold source references retain source identity, a relative locator, exact-byte ha
 
 Markdown and metadata are jointly canonical. ACTIVE content is marked by stable knowledge IDs; metadata records exact hashes, placements, provenance and relations. Document IDs survive relocation independently of versions. Changed logical documents require increased versions. Empty Gold is valid, but every canonical document/topic contains ACTIVE units. Pure normalization prunes empty containers while retaining full historical MERGED records in the resolved survivor document's metadata. It does not merge units or delete knowledge/history.
 
-The local store stages complete immutable snapshots, validates all pairs and global references, then atomically selects one through `CURRENT.json` under a minimal local publication guard. Read-only loaders pin that selection. The manifest is integrity/routing metadata, not a second knowledge database. Unselected leftovers are ignored; corruption and stale bases fail explicitly. The durable integration layer uses unselected staging and one shared Gold/history selector. IntegrationPlan, semantic validation and deterministic candidate construction remain separate. Derived indexing is available separately; agentic answering and automatic orchestration remain planned. See [canonical-document decision](adr/015-canonical-gold-documents.md).
+The local store stages complete immutable snapshots, validates all pairs and global references, then atomically selects one through `CURRENT.json` under a minimal local publication guard. Read-only loaders pin that selection. The manifest is integrity/routing metadata, not a second knowledge database. Unselected leftovers are ignored; corruption and stale bases fail explicitly. The durable integration layer uses unselected staging and one shared Gold/history selector. Section proposals and deterministic construction remain separate from publication. Derived indexing is available separately; agentic answering and automatic orchestration remain planned. See [canonical-document decision](adr/015-canonical-gold-documents.md).
 
 ### Integration governance
 
-The implemented [governance layer](../README.md#gold-integration-governance) defines exactly seven transient operation contracts. NO_CHANGE represents already-covered knowledge, CREATE genuinely new knowledge, ENRICH substantive detail to the same unit, REWRITE substantive reformulation of that identity, MERGE consolidation into one existing survivor, LINK a minimal supported relation, and FLAG_CONFLICT preserved unresolved incompatibility. No autonomous DELETE or alias exists.
+The historical [governance layer](../README.md#gold-integration-governance) defines exactly seven transient operation contracts. NO_CHANGE represents already-covered knowledge, CREATE genuinely new knowledge, ENRICH substantive detail to the same unit, REWRITE substantive reformulation of that identity, MERGE consolidation into one existing survivor, LINK a minimal supported relation, and FLAG_CONFLICT preserved unresolved incompatibility. No autonomous DELETE or alias exists.
 
 ```mermaid
 flowchart LR
@@ -144,9 +142,9 @@ flowchart LR
 
 Frozen models reuse Gold identity, provenance, status, relation and bounded-layout contracts. ENRICH/REWRITE preserve identity; MERGE retains an existing survivor and requires preserved provenance while deterministic preparation retains historical MERGED records. Conflicts retain distinct claims and explicit contradictions without a winner. Relations remain directional `related_to` or `contradicts`; historical addressing is not silently rewritten.
 
-Validation is pure and checks operation shape and caller-supplied references, not semantic truth. It neither searches Gold nor chooses operations, applies plans, prunes structures or emits events. Existing support/relations are recognized without deriving effects. The JSON codec is transient interchange only, with no durable operation layer. Whole-plan accounting, eight-gate semantic validation/refinement and deterministic candidate construction are implemented in preparation. The separate durable layer supplies final stale-base checking and coordinated Gold/event publication. New support emits PROVENANCE_ADDED; literal no-mutation success emits NO_CHANGE_RECORDED. Deterministic empty-source preparation bypasses semantic roles; durable replay belongs to the commit layer.
+Validation is pure and checks operation shape and caller-supplied references, not semantic truth. It neither searches Gold nor chooses operations, applies plans, prunes structures or emits events. Existing support/relations are recognized without deriving effects. The JSON codec is transient interchange only, with no durable operation layer. Historical integration records preserve their original operation and event contracts. The current add/reuse path and source-level success record are described below.
 
-The curator is intended to favor enriching equivalent knowledge over duplication. Source and operational metadata in Bronze and Silver remain deterministic; this restriction does not prevent semantic knowledge in Gold or transcript-based LLM source selection.
+The historical curator favored enriching equivalent knowledge. Current preparation reuses exact text within the same topic. Source and operational metadata in Bronze and Silver remain deterministic; this restriction does not prevent semantic knowledge in Gold or transcript-based LLM source selection.
 
 ### Read-only Gold inspection
 
@@ -160,7 +158,7 @@ flowchart TD
     I --> D["Unit, document, topic, provenance and structure lookup"]
     Q --> R["Results bound to X"]
     D --> R
-    R -.-> P["IntegrationPlan and prepared result bound to X"]
+    R -.-> P["Add/reuse block preparation bound to X"]
     P -.-> W["Durable commit checks expected base X"]
 ```
 
@@ -200,25 +198,20 @@ All ACTIVE content and relevant structural context remain covered by tokenizer-a
 
 ### Semantic Gold preparation and durable commit boundary
 
-The [preparation service](../README.md#gold-integration-preparation) validates one canonical source artifact, pins the read-only inspection snapshot X, obtains a complete seven-operation plan, and runs an independent eight-gate Validator. At most three completed semantic rounds are allowed; operational failure aborts without consuming a failed round. Application code attaches trusted source/base identities and new stable IDs; the Agent cannot publish or supply file paths. Full source-item accounting and relevant before-state are checked before semantic acceptance.
-
-After PASS, deterministic construction preserves unit identities, existing provenance/relations, unresolved conflicts and MERGED history. It uses existing structural normalization/version/transition validation and verifies complete in-memory Markdown/metadata pairs. The immutable result contains complete base/candidate states, logical hashes, the accepted plan/rounds and normalized audit effects. No staging, selector write, durable integration identity, history, events or replay registry is added. Empty source knowledge produces a prepared no-op without either semantic role; pure NO_CHANGE differs from new supporting provenance.
+The [preparation service](../README.md#gold-integration-preparation) validates the canonical source and its persisted CONTENT section evidence and pins Gold snapshot X. An eligible section supplies context, audited item IDs and bounded existing topic context for a compact block proposal. Application code owns stable identities, resolves evidence and checks deterministic add/reuse. The complete candidate stays in memory until the separate commit boundary. Gold document pairs and retrieval inputs retain their existing formats.
 
 ```mermaid
 flowchart TD
-    S["Canonical source knowledge"] --> E{"Empty input?"}
-    X["Pinned Gold inspection X"] --> E
-    E -- Yes --> N["Deterministic prepared no-op"]
-    E -- No --> A["Integration Agent: complete plan"]
-    A --> V["Eight-gate Validator"]
-    V -- "REJECT; budget remains" --> A
-    V -- "PASS" --> D["Complete deterministic candidate Gold"]
-    D --> P["Validated noncanonical result based on X"]
-    N --> P
-    P --> C["Stale-base check and atomic Gold/history commit"]
+    S[Canonical source, semantic sections and evidence] --> R{Exact successful replay?}
+    R -- Yes --> H[Return existing integration]
+    R -- No --> A[Prepare contextual blocks]
+    A --> V[Validate evidence and complete candidate against X]
+    V -- Useful --> C[Check current X and select Gold plus source history atomically]
+    V -- Valid empty --> E[No useful knowledge]
+    V -- Invalid --> F[Explicit failure]
 ```
 
-The implemented durable layer checks replay before invoking preparation, retains the existing successful integration identity on replay, verifies current Gold/history consistency and rejects stale X immediately before publication. Only that layer can complete canonical Source → Gold integration. Inspection limits are explicit capacity failures, never permission to truncate or invent knowledge. See [ADR 016](adr/016-gold-integration-preparation.md).
+The commit layer checks the exact source, rejects stale prepared snapshots and publishes the selected Gold together with its minimal source-success record. Its reader also validates legacy records under their earlier contract. Catalog and index reuse the same pinned canonical Gold interfaces. See [ADR 016](adr/016-gold-integration-preparation.md).
 
 ### Durable Gold and history publication
 
@@ -231,14 +224,14 @@ flowchart TD
     R -- No --> P["Existing preparation against exact X"]
     P --> V["Validate source, prepared result and current X"]
     V --> G["Stage changed Gold; retain Gold reference for no-op"]
-    G --> H["Stage complete immutable history node and events"]
+    G --> H["Stage complete immutable source history node"]
     H --> C["One atomic CURRENT: Gold reference plus history head"]
     C --> Q["Validate visible complete success"]
 ```
 
 Selector version 2 is explicitly enabled, with an exact version-1 selector backup and an event-free baseline; reads never migrate a store. One selector selects immutable Gold plus a hash-linked append-only history head, avoiding a second independent commit pointer. Legacy standalone publication refuses coordinated mode. Gold manifest/document versions remain unchanged, and the preparation contract remains transient. No-op success selects new history without manufacturing Gold/document changes.
 
-Successful records retain exact source/base/result hashes, minimal accepted-operation audit facts, complete item accounting, affected-unit/document effects and applicable round/run metadata. They retain no transcripts, rejected plans or raw provider responses. Events derive deterministically from these validated effects; required structure is attributable to accepted operation events, never a new structural operation/event. The selected chain is fully validated against immutable historical Gold before reads/replay succeed. Unselected files are not promoted. A stale result fails, and a recorded success inconsistent with current history/Gold is an integrity error, not permission to reintegrate. See [ADR 017](adr/017-durable-gold-integration.md).
+Current records retain exact source/base/result references and hashes, a durable integration identity, outcome and the affected Gold IDs. Historical records and detailed events retain their original format. Neither version stores transcripts or raw provider responses. The selected chain is fully validated against immutable historical Gold before reads/replay succeed. Unselected files are not promoted. A stale result fails, and a recorded success inconsistent with current history/Gold is an integrity error, not permission to reintegrate. See [ADR 017](adr/017-durable-gold-integration.md).
 
 ## Local state and retrieval boundary
 
@@ -290,7 +283,7 @@ The primary experiments ask whether the complete system improves **answer qualit
 | RQ2 — Agentic Preparation vs. Fixed-Size Chunking | Same frozen source corpus/questions, comparable query-agent logic and preferably the same foundation model. | Compare the complete prepared-system treatment with conventional transcript chunking and indexing/retrieval. The prepared Knowledge Catalog remains part of the treatment; baseline Catalog parity or a Catalog-removal ablation is not required. |
 | RQ3 — Custom vs. Generic Preparation Harness | Conditional follow-up only if RQ1/RQ2 show a meaningful advantage. Hermes is a candidate, not a dependency. | Deferred: no generic-harness planning or implementation in the current phase. |
 
-Primary dimensions are **correctness, completeness, groundedness/evidence support, end-to-end query latency including p50/p95, and quality–latency trade-offs**. Query-time Catalog/context preparation is included where incurred. Retrieval calls, LLM calls and evidence coverage are explanatory. Cost and offline preparation efficiency are not primary research objectives; existing cost observability and raw knowledge-change requirements remain intact.
+Primary dimensions are **correctness, completeness, groundedness/evidence support, end-to-end query latency including p50/p95, and quality–latency trade-offs**. Query-time Catalog/context preparation is included where incurred. Retrieval calls, LLM calls and evidence coverage are explanatory. Cost and offline preparation efficiency are not primary research objectives; existing query cost observability remains available, and cumulative corpus checkpoints can support optional analysis.
 
 An optional **Knowledge Accumulation** analysis within RQ2 may compare matched cumulative corpus checkpoints from a fixed documented source order. Both systems receive exactly the same cumulative sources and comparable evaluations, including a stable question subset whose required source evidence exists at every compared checkpoint. This helps separate additional coverage from integration effects; source ordering and evaluation leakage must be controlled. Unit/chunk counts and evidence coverage are explanatory, not quality guarantees.
 
