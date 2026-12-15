@@ -4,10 +4,11 @@ from dataclasses import asdict, dataclass, field, replace
 from hashlib import sha256
 import json
 
+from .extraction_models import ExtractionSection
 from .gold_inspection import open_gold_inspection
 from .gold_inspection_models import GoldInspectionRequestError
 from .gold_models import GoldSourceArtifactReference, GoldStatus
-from .source_knowledge import canonical_source_knowledge_path, load_source_knowledge
+from .source_knowledge import canonical_source_knowledge_path, load_source_knowledge_context
 from .source_audit_input import read_source_file, resolved_source_path
 from .source_audit_models import DEFAULT_SOURCE_AUDIT_CONFIG
 from .gold_integration_models import IntegrationOperationalError, require
@@ -52,6 +53,7 @@ def json_value(value):
 class IntegrationSource:
     reference: GoldSourceArtifactReference
     artifact: object = field(repr=False)
+    sections: tuple[ExtractionSection, ...] = field(default=(), repr=False)
 
     @property
     def item_ids(self):
@@ -70,11 +72,12 @@ def load_integration_source(video_id, **source_configs):
     config = replace(config, root=resolved_source_path(config.root))
     path = canonical_source_knowledge_path(video_id, config)
     before = read_source_file(path, config.root)
-    artifact = load_source_knowledge(video_id, **{**source_configs, "config": config})
+    artifact, sections = load_source_knowledge_context(video_id, **{**source_configs, "config": config})
     require(read_source_file(path, config.root) == before, "SOURCE_CHANGED")
+    audit_version = artifact.source_audit_contract_version if artifact.schema_version == 1 else 0
     reference = GoldSourceArtifactReference("youtube", video_id, path.relative_to(config.root).as_posix(),
-        sha256(before).hexdigest(), artifact.schema_version, artifact.source_audit_contract_version)
-    return IntegrationSource(reference, artifact)
+        sha256(before).hexdigest(), artifact.schema_version, audit_version)
+    return IntegrationSource(reference, artifact, sections)
 
 
 class IntegrationInspection:

@@ -13,7 +13,7 @@ from league_knowledge_platform import (
     GoldProvenance, GoldReferenceError, GoldSourceArtifactReference, GoldStatus,
     SectionValidationConfig, SegmentationConfig, SilverConfig, SourceAuditConfig,
     SourceKnowledgeArtifact, SourceKnowledgeOutcome, TranscriptSegment,
-    canonical_bronze_path, canonical_section_knowledge_path, canonical_segmentation_path,
+    canonical_bronze_path, canonical_section_knowledge_path, canonical_segmentation_path, canonical_source_knowledge_path,
     canonical_silver_path, construct_bronze_artifact, construct_silver_artifact,
     decode_bronze_artifact, decode_gold_state, decode_silver_artifact, encode_gold_state,
     load_source_knowledge, load_validated_section_knowledge, process_section_knowledge,
@@ -28,7 +28,7 @@ from test_gold_models import reference, unit
 from test_segmentation_artifacts import artifact as segmentation_artifact
 
 
-def source_workspace(root, video_id):
+def source_workspace(root, video_id, *, audited=True):
     """Build real versioned artifacts using scripted semantics, with no live providers."""
     root = Path(root)
     configs = {"silver_config": SilverConfig(root / "silver"),
@@ -49,6 +49,8 @@ def source_workspace(root, video_id):
                         (canonical_segmentation_path(video_id, configs["segmentation_config"]), segmented)):
         path.parent.mkdir(parents=True)
         path.write_bytes(bronze_bytes(value))
+    if not audited:
+        return configs, canonical_source_knowledge_path(video_id, configs["config"]), bronze_path
     for n, statement, spans in ((1, texts[0], ((0, 3),)), (2, texts[2], ((6, 9),))):
         process_section_knowledge(video_id, f"section-{n:06d}", silver_config=configs["silver_config"],
             segmentation_config=configs["segmentation_config"], config=configs["section_validation_config"],

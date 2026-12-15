@@ -101,7 +101,9 @@ class GoldSourceArtifactReference:
         if not isinstance(self.sha256, str) or re.fullmatch(r"[0-9a-f]{64}", self.sha256) is None:
             raise GoldContractError("SOURCE_HASH")
         _positive(self.schema_version)
-        _positive(self.audit_contract_version)
+        # Version 2 extraction-only sources carry no audit contract.
+        if self.schema_version != 2 or type(self.audit_contract_version) is not int or self.audit_contract_version != 0:
+            _positive(self.audit_contract_version)
 
     def _sort_key(self):
         return (self.source_type, self.source_id, self.relative_path, self.sha256,

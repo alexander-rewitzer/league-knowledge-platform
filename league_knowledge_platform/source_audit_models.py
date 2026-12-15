@@ -8,7 +8,7 @@ from typing import Protocol
 
 from . import defaults
 from .extraction_models import (
-    ExtractionProvenance, ExtractionSection, KnowledgeEvidence, KnowledgeItem,
+    ExtractionProposal, ExtractionProvenance, ExtractionSection, KnowledgeEvidence, KnowledgeItem,
     _section_id, _text, _tuple,
 )
 from .section_validation_models import GateVerdict
@@ -374,10 +374,38 @@ class SourceKnowledgeArtifact:
 
 
 @dataclass(frozen=True, slots=True)
+class ExtractedSourceKnowledgeArtifact:
+    """Canonical source material with structural checks and extraction metadata only."""
+
+    created_at_utc: str
+    provenance: ExtractionProvenance
+    upstream_segmentation_outcome: str
+    proposals: tuple[ExtractionProposal, ...] = field(repr=False)
+
+    schema_version = 2
+    preparation_method = "EXTRACTION_ONLY"
+
+    @property
+    def candidate(self):
+        items = []
+        for proposal in self.proposals:
+            for item in proposal.items:
+                items.append(SourceKnowledgeItem(f"source-item-{len(items) + 1:06d}", item.statement, item.evidence,
+                                                 (SectionItemReference(proposal.section_id, item.item_id),)))
+        return SourceKnowledgeCandidate(self.outcome, tuple(items), (), None)
+
+    @property
+    def outcome(self):
+        if any(proposal.items for proposal in self.proposals):
+            return SourceKnowledgeOutcome.KNOWLEDGE_AVAILABLE
+        return SourceKnowledgeOutcome.NO_SOURCE_KNOWLEDGE
+
+
+@dataclass(frozen=True, slots=True)
 class SourceKnowledgeResult:
     path: Path
     created: bool
-    artifact: SourceKnowledgeArtifact = field(repr=False)
+    artifact: SourceKnowledgeArtifact | ExtractedSourceKnowledgeArtifact = field(repr=False)
     operation_rounds_used: int
 
 

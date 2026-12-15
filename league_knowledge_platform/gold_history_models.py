@@ -276,8 +276,8 @@ class GoldSourceIntegrationRecord:
                             (self.base_reference, GoldSnapshotReference), (self.result_reference, GoldSnapshotReference)):
             check(type(value) is kind, "REFERENCE")
             replace(value)
-        version(self.source_reference.schema_version)
-        version(self.source_reference.audit_contract_version)
+        if (self.source_reference.schema_version, self.source_reference.audit_contract_version) not in ((1, 1), (2, 0)):
+            raise GoldHistoryCompatibilityError("HISTORY_VERSION")
         check(self.source_reference.relative_path == _canonical_source_knowledge_relative_path(
             self.source_reference.source_id), "SOURCE_PATH")
         digest(self.base_sha256)
