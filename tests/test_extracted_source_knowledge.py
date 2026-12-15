@@ -205,6 +205,33 @@ for video in ("A", "B"):
         self.assertFalse(self.path.exists())
         self.assertFalse(list(self.path.parent.glob("*.tmp")))
 
+    def test_visible_source_after_publication_error_requires_durability_before_reuse(self):
+        publish = fs.publish
+
+        def visible_then_interrupted(temporary, final):
+            publish(temporary, final)
+            raise OSError("publication interrupted after file became visible")
+
+        extractor = FakeExtractor([response("A supported statement."), response()])
+        with (patch.object(fs, "publish", side_effect=visible_then_interrupted),
+              self.assertRaises(core.SourceKnowledgeFilesystemError)):
+            self.prepare(extractor)
+        content = self.path.read_bytes()
+        unused = FakeExtractor([])
+        with (patch.object(fs, "confirm_durable", side_effect=OSError("test boundary")) as confirm,
+              self.assertRaises(core.SourceKnowledgeFilesystemError) as caught):
+            self.prepare(unused)
+        self.assertEqual(caught.exception.kind, "ARTIFACT_DURABILITY")
+        confirm.assert_called_once_with(self.path)
+
+        with patch.object(fs, "confirm_durable", wraps=fs.confirm_durable) as confirm:
+            recovered = self.prepare(unused)
+        confirm.assert_called_once_with(self.path)
+        self.assertFalse(recovered.created)
+        self.assertEqual(unused.calls, [])
+        self.assertEqual(self.path.read_bytes(), content)
+        self.assertEqual(core.load_gold_history(self.gold).integrations, ())
+
     def test_no_segmentable_checkpoint_is_terminal_without_source_publication(self):
         silver = silver_fixture("", "", "")
         video = silver["source"]["video_id"]

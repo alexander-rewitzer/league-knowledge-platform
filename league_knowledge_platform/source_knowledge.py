@@ -307,6 +307,10 @@ def prepare_extracted_source_knowledge(video_id, *, extraction_capability=None,
         artifact = read_winner()
         if isinstance(artifact, ExtractedSourceKnowledgeArtifact):
             verify_source_bronze(artifact.provenance, bronze_config, silver_config)
+        try:
+            filesystem.confirm_durable(path)
+        except OSError:
+            raise SourceKnowledgeFilesystemError("ARTIFACT_DURABILITY", phase="PERSISTENCE") from None
         return SourceKnowledgeResult(path, False, artifact, 0)
     inputs = load_source_sections(video_id, silver_config=silver_config, segmentation_config=segmentation_config)
     if inputs.upstream_segmentation_outcome == "NO_SEGMENTABLE_CONTENT":
