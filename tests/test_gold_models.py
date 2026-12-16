@@ -1,6 +1,7 @@
 """Gold values preserve stable identity, source references and immutable content."""
 
 from dataclasses import FrozenInstanceError, fields, replace
+from hashlib import sha256
 from uuid import UUID
 import unittest
 from unittest.mock import patch
@@ -13,13 +14,17 @@ from league_knowledge_platform import (
 )
 
 
+SOURCE_B_FIXTURE_BYTES = b'{"fixture":"synthetic source for Gold history tests"}\n'
+
+
 def identity(number=1):
     return f"gku-{number:032x}"
 
 
 def reference(source="A", **changes):
+    digest = sha256(SOURCE_B_FIXTURE_BYTES).hexdigest() if source == "B" else "a" * 64
     return replace(GoldSourceArtifactReference("youtube", source,
-        f"youtube/id-{source.encode('ascii').hex()}.json", "a" * 64, 1, 1), **changes)
+        f"youtube/id-{source.encode('ascii').hex()}.json", digest, 1, 1), **changes)
 
 
 def unit(number=1, **changes):

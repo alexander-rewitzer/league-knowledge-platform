@@ -193,7 +193,7 @@ All ACTIVE content and relevant structural context remain covered by tokenizer-a
 
 ### Semantic Gold preparation and durable commit boundary
 
-The [preparation service](../README.md#gold-integration-preparation) validates the canonical source and its persisted CONTENT section evidence and pins Gold snapshot X. An eligible section supplies context, audited item IDs and bounded existing topic context for a compact block proposal. Application code owns stable identities, resolves evidence and checks deterministic add/reuse. The complete candidate stays in memory until the separate commit boundary. Gold document pairs and retrieval inputs retain their existing formats.
+The [preparation service](../README.md#gold-integration-preparation) validates the canonical source and its persisted CONTENT section evidence and pins Gold snapshot X. An eligible section supplies section context, canonical source item IDs from either supported artifact format and bounded existing topic context for a compact block proposal. Application code owns stable identities, resolves evidence and checks deterministic add/reuse. The complete candidate stays in memory until the separate commit boundary. Gold document pairs and retrieval inputs retain their existing formats.
 
 ```mermaid
 flowchart TD
@@ -210,7 +210,7 @@ The commit layer checks the exact source, rejects stale prepared snapshots and p
 
 ### Durable Gold and history publication
 
-The [durable API](../README.md#durable-gold-integration) first validates the canonical source and selected Gold/history. Compatible successful replay returns its existing integration identity before invoking preparation. New work uses the original prepared result; source compatibility and the exact current Gold base X are checked again under the existing local guard. No semantic role runs inside that guard.
+The [durable API](../README.md#durable-gold-integration) first validates the canonical source and selected Gold/history. Compatible successful replay returns its existing integration identity before invoking preparation. New work uses the original prepared result. Under the existing local guard, the commit checks source compatibility and the exact current Gold base X, confirms durability of the canonical source artifact in either supported format and verifies its hash before publication. No semantic role runs inside that guard.
 
 ```mermaid
 flowchart TD

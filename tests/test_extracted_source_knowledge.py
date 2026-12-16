@@ -232,43 +232,80 @@ for video in ("A", "B"):
         self.assertEqual(self.path.read_bytes(), content)
         self.assertEqual(core.load_gold_history(self.gold).integrations, ())
 
-    def test_new_gold_commit_requires_durable_extracted_source(self):
-        with (patch.object(fs, "confirm_durable", side_effect=OSError("test boundary")),
-              self.assertRaises(core.SourceKnowledgeFilesystemError)):
-            self.prepare(FakeExtractor([response("A supported statement."), response()]))
-        source_bytes = self.path.read_bytes()
-        before = core.load_gold_history(self.gold)
-        before_gold = core.load_gold_snapshot(self.gold)
+    def test_new_gold_commit_requires_durable_source_in_both_formats(self):
+        confirm_durable = fs.confirm_durable
+
         def proposal(request):
             return [block("A supported statement.", request["items"][0]["id"])]
 
-        prepared = core.prepare_gold_integration("B", agent=ScriptedBlocks(proposal), gold_config=self.gold,
-                                                bronze_config=self.bronze, **self.configs)
+        for audited in (False, True):
+            with self.subTest(audited=audited):
+                root = self.root / ("audited-source" if audited else "extracted-source")
+                bronze = core.BronzeConfig(root / "bronze")
+                gold = core.GoldConfig(root / "gold")
+                core.initialize_gold_integration_store(gold)
+                source_path = core.canonical_source_knowledge_path("B", core.SourceAuditConfig(root / "source-knowledge"))
 
-        def commit():
-            return core.commit_prepared_integration(prepared, gold_config=self.gold,
-                                                    bronze_config=self.bronze, **self.configs)
+                def fail_source_flush(path):
+                    if path == source_path:
+                        raise OSError("test boundary")
+                    confirm_durable(path)
 
-        for operation in (commit, lambda: self.integrate(ScriptedBlocks(proposal))):
-            with self.subTest(operation=operation):
-                with (patch.object(fs, "confirm_durable", side_effect=OSError("test boundary")) as confirm,
-                      self.assertRaises(core.GoldHistoryError) as caught):
-                    operation()
-                confirm.assert_called_once_with(self.path)
-                self.assertEqual(caught.exception.code, "SOURCE_ARTIFACT_DURABILITY")
-                self.assertEqual(core.load_gold_snapshot(self.gold), before_gold)
-                self.assertEqual(core.load_gold_history(self.gold), before)
-                self.assertEqual(self.path.read_bytes(), source_bytes)
+                with patch.object(fs, "confirm_durable", side_effect=fail_source_flush):
+                    if audited:
+                        with self.assertRaises(core.SourceKnowledgeFilesystemError):
+                            source_workspace(root, "B")
+                        # The failed publisher has already written all upstream artifacts.
+                        configs = {
+                            "silver_config": core.SilverConfig(root / "silver"),
+                            "segmentation_config": core.SegmentationConfig(root / "sections"),
+                            "section_validation_config": core.SectionValidationConfig(root / "validated"),
+                            "config": core.SourceAuditConfig(root / "source-knowledge"),
+                        }
+                    else:
+                        configs, _, _ = source_workspace(root, "B", audited=False)
+                        with self.assertRaises(core.SourceKnowledgeFilesystemError):
+                            core.prepare_extracted_source_knowledge("B", bronze_config=bronze, **configs,
+                                extraction_capability=FakeExtractor([response("A supported statement."), response()]))
 
-        with patch.object(fs, "confirm_durable", wraps=fs.confirm_durable) as confirm:
-            result = commit()
-        confirm.assert_called_once_with(self.path)
-        with patch.object(fs, "confirm_durable", side_effect=AssertionError("Read-only replay")) as confirm:
-            replay = self.integrate(ScriptedBlocks())
-        confirm.assert_not_called()
-        self.assertTrue(replay.reused)
-        self.assertEqual(replay.integration.integration_id, result.integration.integration_id)
-        self.assertEqual(self.path.read_bytes(), source_bytes)
+                source_bytes = source_path.read_bytes()
+                before = core.load_gold_history(gold)
+                before_gold = core.load_gold_snapshot(gold)
+                prepared = core.prepare_gold_integration("B", agent=ScriptedBlocks(proposal, []),
+                                                         gold_config=gold, bronze_config=bronze, **configs)
+                self.assertEqual(prepared.source_reference.schema_version, 1 if audited else 2)
+
+                def commit():
+                    return core.commit_prepared_integration(prepared, gold_config=gold, bronze_config=bronze, **configs)
+
+                def integrate(agent):
+                    return core.integrate_source_knowledge("B", agent=agent, gold_config=gold,
+                                                           bronze_config=bronze, **configs)
+
+                for entry, operation in (("prepared", commit), ("direct", lambda: integrate(ScriptedBlocks(proposal, [])))):
+                    with self.subTest(entry=entry):
+                        with (patch.object(fs, "confirm_durable", side_effect=OSError("test boundary")) as confirm,
+                              self.assertRaises(core.GoldHistoryError) as caught):
+                            operation()
+                        confirm.assert_called_once_with(source_path)
+                        self.assertEqual(caught.exception.code, "SOURCE_ARTIFACT_DURABILITY")
+                        self.assertEqual(core.load_gold_snapshot(gold), before_gold)
+                        self.assertEqual(core.load_gold_history(gold), before)
+                        self.assertEqual(source_path.read_bytes(), source_bytes)
+
+                with patch.object(fs, "confirm_durable", wraps=confirm_durable) as confirm:
+                    result = commit()
+                confirm.assert_called_once_with(source_path)
+                selected = core.load_gold_history(gold)
+                with patch.object(fs, "confirm_durable", side_effect=AssertionError("Read-only replay")) as confirm:
+                    replay = integrate(ScriptedBlocks())
+                    prepared_replay = commit()
+                confirm.assert_not_called()
+                for reused in (replay, prepared_replay):
+                    self.assertTrue(reused.reused)
+                    self.assertEqual(reused.integration, result.integration)
+                self.assertEqual(core.load_gold_history(gold), selected)
+                self.assertEqual(source_path.read_bytes(), source_bytes)
 
     def test_stored_provenance_versions_require_integers_before_gold_commit(self):
         self.prepare(FakeExtractor([response("A supported statement."), response()]))

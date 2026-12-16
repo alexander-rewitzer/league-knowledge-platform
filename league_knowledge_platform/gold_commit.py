@@ -107,16 +107,15 @@ def _publish_prepared(result, record_builder, *, gold_config, clock, source_conf
             check(loaded.reference == result.base_reference and loaded.snapshot == result.base_snapshot,
                   "STALE_PREPARED_INTEGRATION")
             check(_manifest(gold_config, target)[1] == result.candidate_snapshot, "STAGED_GOLD")
-            if source.reference.schema_version == 2:
-                # A failed source publication can leave its canonical file visible before it is durable.
-                config = source_configs.get("config", DEFAULT_SOURCE_AUDIT_CONFIG)
-                path = canonical_source_knowledge_path(source.reference.source_id, config)
-                try:
-                    source_fs.confirm_durable(path)
-                    content = read_source_file(path, config.root)
-                except OSError:
-                    raise GoldCommitError("SOURCE_ARTIFACT_DURABILITY", phase="PERSISTENCE") from None
-                check(sha256(content).hexdigest() == source.reference.sha256, "SOURCE_CHANGED")
+            # A failed source publication can leave its canonical file visible before it is durable.
+            config = source_configs.get("config", DEFAULT_SOURCE_AUDIT_CONFIG)
+            path = canonical_source_knowledge_path(source.reference.source_id, config)
+            try:
+                source_fs.confirm_durable(path)
+                content = read_source_file(path, config.root)
+            except OSError:
+                raise GoldCommitError("SOURCE_ARTIFACT_DURABILITY", phase="PERSISTENCE") from None
+            check(sha256(content).hexdigest() == source.reference.sha256, "SOURCE_CHANGED")
             timestamp = datetime.now(timezone.utc) if clock is None else clock()
             if isinstance(timestamp, datetime):
                 timestamp = timestamp.isoformat()
