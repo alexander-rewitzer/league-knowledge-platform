@@ -232,6 +232,68 @@ for video in ("A", "B"):
         self.assertEqual(self.path.read_bytes(), content)
         self.assertEqual(core.load_gold_history(self.gold).integrations, ())
 
+    def test_new_gold_commit_requires_durable_extracted_source(self):
+        with (patch.object(fs, "confirm_durable", side_effect=OSError("test boundary")),
+              self.assertRaises(core.SourceKnowledgeFilesystemError)):
+            self.prepare(FakeExtractor([response("A supported statement."), response()]))
+        source_bytes = self.path.read_bytes()
+        before = core.load_gold_history(self.gold)
+        before_gold = core.load_gold_snapshot(self.gold)
+        def proposal(request):
+            return [block("A supported statement.", request["items"][0]["id"])]
+
+        prepared = core.prepare_gold_integration("B", agent=ScriptedBlocks(proposal), gold_config=self.gold,
+                                                bronze_config=self.bronze, **self.configs)
+
+        def commit():
+            return core.commit_prepared_integration(prepared, gold_config=self.gold,
+                                                    bronze_config=self.bronze, **self.configs)
+
+        for operation in (commit, lambda: self.integrate(ScriptedBlocks(proposal))):
+            with self.subTest(operation=operation):
+                with (patch.object(fs, "confirm_durable", side_effect=OSError("test boundary")) as confirm,
+                      self.assertRaises(core.GoldHistoryError) as caught):
+                    operation()
+                confirm.assert_called_once_with(self.path)
+                self.assertEqual(caught.exception.code, "SOURCE_ARTIFACT_DURABILITY")
+                self.assertEqual(core.load_gold_snapshot(self.gold), before_gold)
+                self.assertEqual(core.load_gold_history(self.gold), before)
+                self.assertEqual(self.path.read_bytes(), source_bytes)
+
+        with patch.object(fs, "confirm_durable", wraps=fs.confirm_durable) as confirm:
+            result = commit()
+        confirm.assert_called_once_with(self.path)
+        with patch.object(fs, "confirm_durable", side_effect=AssertionError("Read-only replay")) as confirm:
+            replay = self.integrate(ScriptedBlocks())
+        confirm.assert_not_called()
+        self.assertTrue(replay.reused)
+        self.assertEqual(replay.integration.integration_id, result.integration.integration_id)
+        self.assertEqual(self.path.read_bytes(), source_bytes)
+
+    def test_stored_provenance_versions_require_integers_before_gold_commit(self):
+        self.prepare(FakeExtractor([response("A supported statement."), response()]))
+        source_bytes = self.path.read_bytes()
+        before = core.load_gold_history(self.gold)
+        version_paths = (
+            ("segmentation", "schema_version"), ("silver", "schema_version"), ("bronze", "schema_version"),
+            ("segmentation_contract_version",), ("cleaning_rule_version",),
+        )
+        for field in version_paths:
+            for value in (True, 1.0):
+                with self.subTest(field=field, value=value):
+                    document = json.loads(source_bytes)
+                    provenance = document["provenance"]
+                    if len(field) == 2:
+                        provenance = provenance[field[0]]
+                    provenance[field[-1]] = value
+                    self.path.write_bytes(json.dumps(document).encode())
+                    with self.assertRaises(core.SourceKnowledgeContractError):
+                        core.load_source_knowledge("B", **self.configs)
+                    with self.assertRaises(core.GoldHistoryError) as caught:
+                        self.integrate(ScriptedBlocks())
+                    self.assertEqual(caught.exception.code, "EXTRACTED_SOURCE_SCHEMA_OR_EVIDENCE")
+                    self.assertEqual(core.load_gold_history(self.gold), before)
+
     def test_no_segmentable_checkpoint_is_terminal_without_source_publication(self):
         silver = silver_fixture("", "", "")
         video = silver["source"]["video_id"]

@@ -221,10 +221,13 @@ def _decode_extracted(document, inputs):
     try:
         d = _keys(document, "schema_version preparation_method created_at_utc outcome source "
                   "upstream_segmentation_outcome provenance sections")
+        p = _keys(d["provenance"], "video_id segmentation silver bronze segmentation_contract_version cleaning_rule_version")
+        provenance = ExtractionProvenance(p["video_id"], *(ArtifactReference(**_keys(p[n], "relative_path sha256 schema_version"))
+            for n in ("segmentation", "silver", "bronze")), p["segmentation_contract_version"], p["cleaning_rule_version"])
         if (type(d["schema_version"]) is not int or d["schema_version"] != ExtractedSourceKnowledgeArtifact.schema_version
                 or d["preparation_method"] != ExtractedSourceKnowledgeArtifact.preparation_method
                 or d["source"] != {"type": "youtube", "video_id": inputs.provenance.video_id}
-                or d["provenance"] != asdict(inputs.provenance)
+                or provenance != inputs.provenance
                 or d["upstream_segmentation_outcome"] != inputs.upstream_segmentation_outcome
                 or inputs.upstream_segmentation_outcome != "SEGMENTED"):
             raise ValueError("Extraction-only source context mismatch")
