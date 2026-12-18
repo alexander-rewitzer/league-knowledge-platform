@@ -4,12 +4,12 @@ The Knowledge Platform implements incremental source preparation and canonical G
 
 ## V1 acquisition and compilation flow
 
-The architecture has three separate views. Source Acquisition integrates selected transient sources into Bronze through resumable orchestration. Explicit deterministic Silver cleaning and semantic logical segmentation are implemented at persisted artifact boundaries. Standalone section extraction produces transient proposals, section validation publishes durable checkpoints, and source audit produces canonical one-source knowledge. Validated Gold preparation and durable Gold commit/history are implemented as explicit operations; end-to-end Core Pipeline acceptance and the comparative experiment remain pending. These views preserve the existing Bronze/Silver/Gold responsibilities and local-first design.
+The architecture has three separate views. Source Acquisition integrates selected transient sources into Bronze through resumable orchestration. Explicit deterministic Silver cleaning and semantic logical segmentation are implemented at persisted artifact boundaries. Section extraction produces transient proposals. Deterministic source assembly publishes canonical extraction-only source knowledge. Historical audited sources retain their original lineage. Validated Gold preparation and durable Gold commit/history are implemented as explicit operations; end-to-end Core Pipeline acceptance and the comparative experiment remain pending. These views preserve the existing Bronze/Silver/Gold responsibilities and local-first design.
 
 | View | Current status |
 | --- | --- |
 | [Source Acquisition](#source-acquisition) | Implemented target loading, discovery, integrated-ID lookup, filtering/refill, metadata ranking, transient transcripts, absolute quality assessment, deterministic gating, conditional comparison, and run-integrated Bronze persistence/registration |
-| [Agentic Knowledge Curation](#knowledge-layers-and-curator) | Implemented Silver cleaning/segmentation, extraction, validated checkpoints, source audit, Gold storage/governance and read-only inspection; implemented semantic Gold preparation, candidate construction and durable commit/history |
+| [Agentic Knowledge Curation](#knowledge-layers-and-curator) | Implemented Silver cleaning/segmentation, extraction, deterministic source assembly, Gold storage and read-only inspection; implemented semantic Gold preparation, candidate construction and durable commit/history |
 | [Experimental Evaluation](#planned-comparative-evaluation) | Planned RQ1 practical out-of-the-box comparison and RQ2 same-corpus fixed-size comparison; RQ3 deferred |
 
 Manually initiated sequential run orchestration is implemented through Bronze persistence and source registration, with its own SQLite progress database and immutable target snapshots. The integrated-source catalog remains separate. Run progress coordinates the existing Bronze API but remains separate from artifact storage. Curation through durable Gold is available through explicit operations beyond the acquisition run. Broader operational SQL responsibilities remain planned.
@@ -69,9 +69,7 @@ One application-owned budget permits at most three capability invocations, inclu
 
 The standalone [Knowledge Extraction API](../README.md#transient-knowledge-extraction) now implements EXTRACT for one complete validated CONTENT section. It reconstructs member texts from the exact referenced Silver input, while retaining indices, timing and upstream hashes. The model returns only statements and spans; application code checks current-section bounds, attaches trusted section identity and assigns local item IDs. One invocation produces transient ITEMS_PROPOSED or NO_KNOWLEDGE_PROPOSED. Neither outcome is semantically accepted, canonical or persisted. Deterministic schema/reference checks do not establish semantic grounding, completeness or duplicate-free knowledge. Advertisements are rejected before provider calls and remain durable upstream; NO_SEGMENTABLE_CONTENT supplies no extraction unit. No semantic retry loop, source orchestration or upstream mutation is introduced.
 
-The separate [section-validation API](../README.md#section-level-semantic-validation) now judges one complete section, all items and their cited evidence through five binary gates. Application code derives PASS only from five PASS verdicts. Rejection supplies actionable structured feedback for complete re-extraction; at most three completed valid proposal/Judge pairs consume semantic rounds, with no hidden retries. Operational failures abort without consuming the failed round. Zero-item proposals receive the same full-section Completeness review. PASS publishes a versioned durable per-section checkpoint, including accepted-empty results, with exact upstream references and compact round/model metadata. Compatible first durable results are reused without LLM calls; corrupt/incompatible results are never silently replaced. Standalone extraction stays transient and single-invocation. See the [validated-section decision](adr/013-validated-section-knowledge.md).
-
-The separate [source-audit API](../README.md#source-level-audit-and-refinement) loads the authoritative CONTENT set and every compatible successful section checkpoint before processing. An Audit Agent consolidates a complete candidate with exactly-once contributor accounting. Application code attaches trusted evidence and lineage; a separate seven-gate Validator checks fidelity, coverage, retained meaning, deduplication, coherent units, preserved conflicts and provenance. REJECT supplies feedback for complete replacement within at most three completed semantic rounds. Provider/schema/resource failure aborts without a failed round; upstream coverage defects escalate rather than triggering extraction. Empty inputs construct a candidate without the Agent but still require Validator PASS. Successful KNOWLEDGE_AVAILABLE or NO_SOURCE_KNOWLEDGE artifacts retain exact upstream hashes, local identities and bounded round metadata. Schema, exact upstream state and audit-contract version govern reuse; recorded model/prompt versions are metadata. See the [source-audit decision](adr/014-source-knowledge-audit.md).
+Deterministic source assembly runs extraction once per CONTENT section. It checks item identities and spans against the exact upstream evidence and publishes one immutable extraction-only artifact, with section outcomes and no semantic verdict. A valid empty result is reusable. A technical failure publishes no partial source. The [section validation](adr/013-validated-section-knowledge.md) and [source audit](adr/014-source-knowledge-audit.md) decisions describe the historical path. Previously audited artifacts remain readable.
 
 Read-only Existing-Gold inspection, semantic preparation, deterministic candidate construction and durable integration commit/history are implemented. SourceKnowledgeArtifact is canonical knowledge for one source, not integrated Gold. Same-section/source races may duplicate provider work but atomic publication preserves one compatible winner; owned staging cleanup never deletes another operation's file. Failed-loop progress is not durably resumed, and no automatic preparation orchestration or worker infrastructure is introduced. Gold preparation uses inspection to propose governed changes and constructs a validated candidate; the separate commit API owns durable success. See [curation](../README.md#agentic-knowledge-curation).
 
@@ -84,12 +82,9 @@ flowchart TD
     SR -- SEGMENTED --> SS["Source-Faithful CONTENT and ADVERTISEMENT Sections"]
     SR -- NO_SEGMENTABLE_CONTENT --> NS["Terminal: no extraction"]
     SS -- "Validated CONTENT" --> E["Knowledge Extraction: transient proposals"]
-    E --> V["Section Semantic Validation and Corrective Feedback"]
-    V -- "Needs correction" --> E
-    V -- "Five PASS" --> CP["Durable ValidatedSectionKnowledge"]
-    CP --> AU["Source-Level Audit and Seven-Gate Validation"]
-    AU --> SK["Canonical SourceKnowledgeArtifact"]
-    NS -. "Explicit empty-source audit" .-> AU
+    E --> A["Deterministic source assembly"]
+    A --> SK["Canonical extraction-only source"]
+    H["Historical audited source"] --> K
     SK --> K["Read-only Existing-Knowledge Inspection"]
     K --> I["Propose contextual blocks with evidence"]
     I --> W["Validate references and build an add/reuse candidate"]
@@ -108,7 +103,7 @@ flowchart TD
 
 ### Gold contract and canonical document persistence
 
-The implemented [Gold contract API](../README.md#versioned-gold-contract) provides immutable structural models and a pure versioned codec. SourceKnowledgeArtifact contains accepted knowledge from one source; GoldKnowledgeUnit has global identity and can reference multiple contributing source items. A Gold unit is distinct from a Markdown file, topic and Retrieval document. The separate preparation service proposes and validates synthesis without publishing it. The separate [document API](../README.md#canonical-gold-documents) renders, validates and persists canonical Markdown plus structured metadata without implementing those semantic decisions.
+The implemented [Gold contract API](../README.md#versioned-gold-contract) provides immutable structural models and a pure versioned codec. A canonical source artifact contains extraction-only or historically audited knowledge from one source; GoldKnowledgeUnit has global identity and can reference multiple contributing source items. A Gold unit is distinct from a Markdown file, topic and Retrieval document. The separate preparation service proposes and validates synthesis without publishing it. The separate [document API](../README.md#canonical-gold-documents) renders, validates and persists canonical Markdown plus structured metadata without implementing those semantic decisions.
 
 ```mermaid
 flowchart LR
@@ -198,7 +193,7 @@ All ACTIVE content and relevant structural context remain covered by tokenizer-a
 
 ### Semantic Gold preparation and durable commit boundary
 
-The [preparation service](../README.md#gold-integration-preparation) validates the canonical source and its persisted CONTENT section evidence and pins Gold snapshot X. An eligible section supplies context, audited item IDs and bounded existing topic context for a compact block proposal. Application code owns stable identities, resolves evidence and checks deterministic add/reuse. The complete candidate stays in memory until the separate commit boundary. Gold document pairs and retrieval inputs retain their existing formats.
+The [preparation service](../README.md#gold-integration-preparation) validates the canonical source and its persisted CONTENT section evidence and pins Gold snapshot X. An eligible section supplies section context, canonical source item IDs from either supported artifact format and bounded existing topic context for a compact block proposal. Application code owns stable identities, resolves evidence and checks deterministic add/reuse. The complete candidate stays in memory until the separate commit boundary. Gold document pairs and retrieval inputs retain their existing formats.
 
 ```mermaid
 flowchart TD
@@ -215,7 +210,7 @@ The commit layer checks the exact source, rejects stale prepared snapshots and p
 
 ### Durable Gold and history publication
 
-The [durable API](../README.md#durable-gold-integration) first validates the canonical source and selected Gold/history. Compatible successful replay returns its existing integration identity before invoking preparation. New work uses the original prepared result; source compatibility and the exact current Gold base X are checked again under the existing local guard. No semantic role runs inside that guard.
+The [durable API](../README.md#durable-gold-integration) first validates the canonical source and selected Gold/history. Compatible successful replay returns its existing integration identity before invoking preparation. New work uses the original prepared result. Under the existing local guard, the commit checks source compatibility and the exact current Gold base X, confirms durability of the canonical source artifact in either supported format and verifies its hash before publication. No semantic role runs inside that guard.
 
 ```mermaid
 flowchart TD

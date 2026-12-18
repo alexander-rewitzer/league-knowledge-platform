@@ -4,7 +4,7 @@ from datetime import datetime, timezone
 from hashlib import sha256
 from uuid import uuid4
 
-from . import _gold_filesystem as fs
+from . import _bronze_filesystem as source_fs, _gold_filesystem as fs
 from .gold_document_models import GoldConfig
 from .gold_store import (
     LoadedGoldSnapshot, _manifest, _read_selection, _read_selector, stage_gold_snapshot,
@@ -17,7 +17,9 @@ from .gold_blocks import NoUsefulGoldKnowledge, PreparedGoldBlocks, validate_add
 from .gold_integration_input import load_integration_source
 from .gold_integration_models import IntegrationConfig, IntegrationOperationalError
 from .gold_models import GoldContractError
-from .source_audit_models import SourceAuditError
+from .source_audit_input import read_source_file
+from .source_audit_models import DEFAULT_SOURCE_AUDIT_CONFIG, SourceAuditError
+from .source_knowledge import canonical_source_knowledge_path
 from .gold_history import (
     history_errors, load_gold_history, read_selected_history, history_node, history_path, coordinated_selector,
 )
@@ -105,6 +107,15 @@ def _publish_prepared(result, record_builder, *, gold_config, clock, source_conf
             check(loaded.reference == result.base_reference and loaded.snapshot == result.base_snapshot,
                   "STALE_PREPARED_INTEGRATION")
             check(_manifest(gold_config, target)[1] == result.candidate_snapshot, "STAGED_GOLD")
+            # A failed source publication can leave its canonical file visible before it is durable.
+            config = source_configs.get("config", DEFAULT_SOURCE_AUDIT_CONFIG)
+            path = canonical_source_knowledge_path(source.reference.source_id, config)
+            try:
+                source_fs.confirm_durable(path)
+                content = read_source_file(path, config.root)
+            except OSError:
+                raise GoldCommitError("SOURCE_ARTIFACT_DURABILITY", phase="PERSISTENCE") from None
+            check(sha256(content).hexdigest() == source.reference.sha256, "SOURCE_CHANGED")
             timestamp = datetime.now(timezone.utc) if clock is None else clock()
             if isinstance(timestamp, datetime):
                 timestamp = timestamp.isoformat()

@@ -18,6 +18,7 @@ from unittest.mock import patch
 
 from league_knowledge_platform import (
     GoldConfig, GoldSnapshot, GoldHistoryError, GoldHistoryCompatibilityError,
+    SourceAuditConfig, canonical_source_knowledge_path,
     GoldEventType, initialize_gold_store, initialize_gold_integration_store, enable_gold_integration_history,
     load_gold_snapshot, load_gold_history, publish_gold_snapshot, stage_gold_snapshot, process_source_knowledge,
     GoldNoChangePayload, GoldOperationKind, GoldStatus, GoldProvenanceAddition,
@@ -28,7 +29,7 @@ from league_knowledge_platform.gold_application import logical_gold_hash, integr
 from league_knowledge_platform.gold_history_codec import encode_history
 from gold_integration_fixtures import BASE, FakeAgent, FakeValidator, source, plan, real_create
 from test_gold_governance_models import examples, operation, placement, SUPPORT
-from test_gold_models import identity
+from test_gold_models import SOURCE_B_FIXTURE_BYTES, identity
 from test_gold_models import unit
 from gold_document_fixtures import document, layout, topic
 from test_gold_provenance import source_workspace
@@ -46,6 +47,11 @@ class CommitTests(unittest.TestCase):
         self.base = publish_gold_snapshot(staged, config=self.gold, expected_base=ref)
         enable_gold_integration_history(self.gold)
         self.source = source()
+        self.source_config = SourceAuditConfig(self.root / "source")
+        for video_id in ("B", "C"):
+            canonical = canonical_source_knowledge_path(video_id, self.source_config)
+            canonical.parent.mkdir(parents=True, exist_ok=True)
+            canonical.write_bytes(SOURCE_B_FIXTURE_BYTES)
         for name in ('legacy_gold_integration', 'league_knowledge_platform.gold_commit'):
             loader = patch(name + '.load_integration_source', return_value=self.source)
             loader.start()
@@ -56,7 +62,7 @@ class CommitTests(unittest.TestCase):
                                         gold_config=self.gold, **kwargs)
 
     def commit(self, result, **kwargs):
-        return commit_prepared_integration(result, gold_config=self.gold, **kwargs)
+        return commit_prepared_integration(result, gold_config=self.gold, config=self.source_config, **kwargs)
 
     def files(self):
         return {p.relative_to(self.gold.root): p.read_bytes() for p in self.gold.root.rglob('*') if p.is_file()}
@@ -127,7 +133,7 @@ class CommitTests(unittest.TestCase):
                 patch.object(fs, 'write_exclusive', side_effect=AssertionError), \
                 patch('sqlite3.connect', side_effect=AssertionError), \
                 patch('socket.create_connection', side_effect=AssertionError):
-            replay = integrate_source_knowledge('B', gold_config=self.gold)
+            replay = integrate_source_knowledge('B', gold_config=self.gold, config=self.source_config)
             direct = self.commit(prepared)
         self.assertTrue(replay.reused and direct.reused)
         self.assertEqual(replay.integration, first.integration)
@@ -176,7 +182,7 @@ class CommitTests(unittest.TestCase):
         self.assertNotEqual(second.integration.integration_id, first.integration.integration_id)
         self.assertEqual(len(current.integrations), 2)
         self.assertEqual(len(first_view.integrations), 1)
-        self.assertEqual(integrate_source_knowledge('B', gold_config=self.gold).integration, first.integration)
+        self.assertEqual(integrate_source_knowledge('B', gold_config=self.gold, config=self.source_config).integration, first.integration)
 
     def test_guarded_replay_rechecks_even_when_gold_noop_reference_unchanged(self):
         prepared = self.prepare()
@@ -206,7 +212,7 @@ class CommitTests(unittest.TestCase):
         with patch('legacy_gold_integration.load_integration_source', return_value=other), \
                 patch('league_knowledge_platform.gold_commit.load_integration_source', return_value=other):
             self.commit(self.prepare(create))
-        replay = integrate_source_knowledge('B', gold_config=self.gold)
+        replay = integrate_source_knowledge('B', gold_config=self.gold, config=self.source_config)
         self.assertEqual(replay.integration, first.integration)
         self.assertNotEqual(replay.gold_reference, first.gold_reference)
         self.assertEqual(len(load_gold_history(self.gold).integrations), 2)
@@ -407,19 +413,20 @@ class CommitTests(unittest.TestCase):
 import os, sys
 from pathlib import Path
 from unittest.mock import patch
-from league_knowledge_platform import GoldConfig
+from league_knowledge_platform import GoldConfig, SourceAuditConfig
 from legacy_gold_integration import prepare_gold_integration
 from legacy_gold_integration import commit_prepared_integration
 from league_knowledge_platform import _gold_filesystem as fs
 from gold_integration_fixtures import source, FakeAgent, FakeValidator
 gold=GoldConfig(Path(sys.argv[1]))
+source_config=SourceAuditConfig(Path(sys.argv[3]))
 original=fs.replace_selector
 def crash(root,content):
     if sys.argv[2]=='after': original(root,content)
     os._exit(73)
 with patch('legacy_gold_integration.load_integration_source',return_value=source()), patch('league_knowledge_platform.gold_commit.load_integration_source',return_value=source()):
     prepared=prepare_gold_integration('B',agent=FakeAgent([1]),validator=FakeValidator(),gold_config=gold)
-    with patch.object(fs,'replace_selector',crash): commit_prepared_integration(prepared,gold_config=gold)
+    with patch.object(fs,'replace_selector',crash): commit_prepared_integration(prepared,gold_config=gold,config=source_config)
 '''
         for phase in ('before', 'after'):
             gold = GoldConfig(self.root/phase)
@@ -428,17 +435,17 @@ with patch('legacy_gold_integration.load_integration_source',return_value=source
             publish_gold_snapshot(staged, config=gold, expected_base=ref)
             enable_gold_integration_history(gold)
             env = dict(os.environ, PYTHONPATH=str(Path('tests').absolute()))
-            child = subprocess.run([sys.executable, '-c', script, str(gold.root), phase], env=env,
+            child = subprocess.run([sys.executable, '-c', script, str(gold.root), phase, str(self.source_config.root)], env=env,
                                    capture_output=True, text=True, timeout=30)
             self.assertEqual(child.returncode, 73, child.stderr)
             view = load_gold_history(gold)
             self.assertEqual(len(view.integrations), int(phase == 'after'))
             if phase == 'after':
                 with patch('legacy_gold_integration.prepare_gold_integration', side_effect=AssertionError):
-                    replay = integrate_source_knowledge('B', gold_config=gold)
+                    replay = integrate_source_knowledge('B', gold_config=gold, config=self.source_config)
                 self.assertTrue(replay.reused)
             else:
-                completed = integrate_source_knowledge('B', agent=FakeAgent([1]), validator=FakeValidator(), gold_config=gold)
+                completed = integrate_source_knowledge('B', agent=FakeAgent([1]), validator=FakeValidator(), gold_config=gold, config=self.source_config)
                 self.assertFalse(completed.reused)
             self.assertEqual(len(load_gold_history(gold).integrations), 1)
 
@@ -480,7 +487,7 @@ with patch('legacy_gold_integration.load_integration_source',return_value=source
         path.write_bytes(original+b' ')
         before = self.files()
         for read in (lambda: load_gold_history(self.gold), lambda: load_gold_snapshot(self.gold),
-                     lambda: integrate_source_knowledge('B', gold_config=self.gold)):
+                     lambda: integrate_source_knowledge('B', gold_config=self.gold, config=self.source_config)):
             with self.assertRaises(GoldHistoryError):
                 read()
         self.assertEqual(before, self.files())

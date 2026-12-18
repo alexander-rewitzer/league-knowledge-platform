@@ -6,7 +6,6 @@ from hashlib import sha256
 import re
 import unicodedata
 
-from .bronze import BronzeContractError, canonical_bronze_path, decode_bronze_artifact
 from .gold_application import _versioned_candidate, document_layout
 from .gold_document_models import GoldConfig, GoldDocumentLayout, GoldEntity, GoldSnapshot, GoldTopic, GoldUnitPlacement, new_topic_id
 from .gold_documents import (decode_gold_document_pair, encode_gold_document_metadata, normalize_gold_structure,
@@ -17,8 +16,8 @@ from .gold_integration_models import IntegrationConfig, IntegrationOperationalEr
 from .gold_models import (GoldContractError, GoldContractState, GoldDocumentVersion, GoldKnowledgeUnit,
                           GoldProvenance, GoldSourceArtifactReference, GoldStatus, new_document_id, new_knowledge_id, _text)
 from .gold_store import GoldSnapshotReference
-from .silver import DEFAULT_SILVER_CONFIG, SilverError, canonical_silver_path, decode_silver_artifact, validate_silver_against_bronze
-from .source_audit_input import load_source_audit_input, read_source_file, resolved_source_path
+from .silver import DEFAULT_SILVER_CONFIG
+from .source_audit_input import verify_source_bronze
 from .source_audit_models import SourceAuditError
 
 
@@ -213,23 +212,10 @@ def validate_add_reuse(before, after, source, affected, check, *, source_ids=Non
 
 def verify_bronze_lineage(source, bronze_config, silver_config=DEFAULT_SILVER_CONFIG):
     """Verify the existing original bytes and timings. Never reacquire or clean."""
-    video_id = source.reference.source_id
-    provenance = source.artifact.provenance
-    bronze_path = canonical_bronze_path(video_id, bronze_config)
-    silver_path = canonical_silver_path(video_id, silver_config)
     try:
-        bronze = read_source_file(bronze_path, bronze_config.root)
-        silver = read_source_file(silver_path, silver_config.root)
-        expected = ((bronze_path, bronze_config.root, bronze, provenance.bronze),
-                    (silver_path, silver_config.root, silver, provenance.silver))
-        for path, root, content, reference in expected:
-            if (path.relative_to(resolved_source_path(root)).as_posix() != reference.relative_path
-                    or sha256(content).hexdigest() != reference.sha256):
-                raise IntegrationOperationalError("INPUT_EVIDENCE_CHANGED", phase="INPUT")
-        validate_silver_against_bronze(decode_silver_artifact(silver), decode_bronze_artifact(bronze),
-                                      bronze_sha256=provenance.bronze.sha256)
-    except (OSError, SourceAuditError, SilverError, BronzeContractError):
-        raise IntegrationOperationalError("BRONZE_LINEAGE", phase="INPUT") from None
+        verify_source_bronze(source.artifact.provenance, bronze_config, silver_config)
+    except SourceAuditError as error:
+        raise IntegrationOperationalError(error.kind, phase="INPUT") from None
 
 
 def prepare_blocks(video_id, load_source, *, bronze_config, agent=None, gold_config=GoldConfig(),
@@ -242,9 +228,6 @@ def prepare_blocks(video_id, load_source, *, bronze_config, agent=None, gold_con
         verify_bronze_lineage(source, bronze_config, silver_config)
         if not source.item_ids:
             return NoUsefulGoldKnowledge(source.reference)
-        evidence = load_source_audit_input(video_id, **{k: v for k, v in source_configs.items() if k != "config"})
-        require(evidence.provenance == source.artifact.provenance
-                and evidence.validated_sections == source.artifact.validated_sections, "SOURCE_CHANGED")
         phase = "INSPECTION"
         inspection = open_gold_inspection(gold_config)
         base = inspection._loaded.snapshot
@@ -256,7 +239,7 @@ def prepare_blocks(video_id, load_source, *, bronze_config, agent=None, gold_con
         for item in source.artifact.candidate.items:
             for section in {e.section_id for e in item.evidence}:
                 by_section.setdefault(section, []).append({"id": item.item_id, "text": item.statement})
-        for section in evidence.sections:
+        for section in source.sections:
             section_id = section.section_id
             items = by_section.get(section_id)
             if not items:

@@ -95,16 +95,38 @@ def _gates_document(evaluation):
             for gate in evaluation.gates}
 
 
+def extraction_proposal_document(proposal):
+    return {"extraction_contract_version": proposal.contract_version, "outcome": proposal.outcome.value,
+            "items": [asdict(item) for item in proposal.items], "extraction_metadata": asdict(proposal.metadata)}
+
+
+def decode_extraction_proposal(value, section_id, provenance):
+    a = _keys(value, "extraction_contract_version outcome items extraction_metadata")
+    if type(a["items"]) is not list:
+        raise ValueError("Expected item array")
+    items = []
+    for item in a["items"]:
+        _keys(item, "item_id statement evidence")
+        if type(item["evidence"]) is not list:
+            raise ValueError("Expected evidence array")
+        evidence = []
+        for e in item["evidence"]:
+            _keys(e, "section_id spans")
+            if type(e["spans"]) is not list:
+                raise ValueError("Expected spans array")
+            evidence.append(KnowledgeEvidence(e["section_id"], tuple(EvidenceSpan(**_keys(s, "first_source_index last_source_index")) for s in e["spans"])))
+        items.append(KnowledgeItem(item["item_id"], item["statement"], tuple(evidence)))
+    return ExtractionProposal(a["extraction_contract_version"], section_id, provenance,
+                                  ExtractionOutcome(a["outcome"]), tuple(items), _metadata(a["extraction_metadata"]))
+
+
 def checkpoint_document(checkpoint):
-    accepted = checkpoint.accepted_proposal
     return {"schema_version": checkpoint.schema_version,
             "validation_contract_version": checkpoint.validation_contract_version,
             "created_at_utc": checkpoint.created_at_utc,
             "source": {"type": "youtube", "video_id": checkpoint.provenance.video_id},
             "section_id": checkpoint.section_id, "provenance": asdict(checkpoint.provenance),
-            "accepted_proposal": {"extraction_contract_version": accepted.contract_version,
-                "outcome": accepted.outcome.value, "items": [asdict(i) for i in accepted.items],
-                "extraction_metadata": asdict(accepted.metadata)},
+            "accepted_proposal": extraction_proposal_document(checkpoint.accepted_proposal),
             "semantic_rounds_used": checkpoint.semantic_rounds_used,
             "rounds": [{"number": r.number, "proposal_outcome": r.proposal_outcome.value,
                 "proposal_item_count": r.proposal_item_count, "proposal_sha256": r.proposal_sha256,
@@ -125,23 +147,9 @@ def decode_section_checkpoint(content, section):
             _keys(p[name], "relative_path sha256 schema_version")
         provenance = ExtractionProvenance(p["video_id"], *(ArtifactReference(**p[n]) for n in ("segmentation", "silver", "bronze")),
                                           p["segmentation_contract_version"], p["cleaning_rule_version"])
-        a = _keys(d["accepted_proposal"], "extraction_contract_version outcome items extraction_metadata")
-        if type(a["items"]) is not list or type(d["rounds"]) is not list:
-            raise ValueError("Expected item and round arrays")
-        items = []
-        for item in a["items"]:
-            _keys(item, "item_id statement evidence")
-            if type(item["evidence"]) is not list:
-                raise ValueError("Expected evidence array")
-            evidence = []
-            for e in item["evidence"]:
-                _keys(e, "section_id spans")
-                if type(e["spans"]) is not list:
-                    raise ValueError("Expected spans array")
-                evidence.append(KnowledgeEvidence(e["section_id"], tuple(EvidenceSpan(**_keys(s, "first_source_index last_source_index")) for s in e["spans"])))
-            items.append(KnowledgeItem(item["item_id"], item["statement"], tuple(evidence)))
-        proposal = ExtractionProposal(a["extraction_contract_version"], d["section_id"], provenance,
-                                      ExtractionOutcome(a["outcome"]), tuple(items), _metadata(a["extraction_metadata"]))
+        proposal = decode_extraction_proposal(d["accepted_proposal"], d["section_id"], provenance)
+        if type(d["rounds"]) is not list:
+            raise ValueError("Expected round array")
         rounds = []
         for r in d["rounds"]:
             _keys(r, "number proposal_outcome proposal_item_count proposal_sha256 extraction_metadata judge_metadata gates decision")

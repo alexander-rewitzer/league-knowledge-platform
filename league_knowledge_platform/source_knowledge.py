@@ -1,27 +1,33 @@
 """Versioned source artifacts, exact upstream compatibility and atomic first-winner publication."""
 
 from contextlib import suppress
-from dataclasses import asdict
+from dataclasses import asdict, replace
+from datetime import datetime, timezone
 from hashlib import sha256
 import json
 import re
 
 from . import _bronze_filesystem as filesystem
 from ._deepseek_json import strict_json
-from .extraction_models import ArtifactReference, EvidenceSpan, ExtractionProvenance, KnowledgeEvidence
+from .bronze import DEFAULT_BRONZE_CONFIG
+from .extraction import extract_knowledge, validate_extraction_proposal
+from .extraction_models import (DEFAULT_EXTRACTION_CONFIG, ArtifactReference, EvidenceSpan, ExtractionError,
+                                ExtractionProvenance, KnowledgeEvidence)
+from .section_knowledge import decode_extraction_proposal, extraction_proposal_document
 from .models import _require_video_id
 from .section_validation_models import DEFAULT_SECTION_VALIDATION_CONFIG, GateVerdict
 from .selection_models import SemanticCallMetadata
 from .segmentation_models import DEFAULT_SEGMENTATION_CONFIG
 from .silver import DEFAULT_SILVER_CONFIG, _keys, _timestamp
 from .source_audit import validate_source_candidate, validate_source_evaluation
-from .source_audit_input import load_source_audit_input, read_source_file, resolved_source_path, validate_source_path, verify_source_snapshot
+from .source_audit_input import (load_source_audit_input, load_source_sections, read_source_file,
+                                 resolved_source_path, validate_source_path, verify_source_bronze, verify_source_snapshot)
 from .source_audit_models import (
-    DEFAULT_SOURCE_AUDIT_CONFIG, SectionCheckpointReference, SectionItemReference,
+    DEFAULT_SOURCE_AUDIT_CONFIG, ExtractedSourceKnowledgeArtifact, SectionCheckpointReference, SectionItemReference,
     SourceAuditDecision, SourceAuditGate, SourceAuditIntegrityError, SourceAuditIssue,
     SourceAuditRound, SourceConflict, SourceGateEvaluation, SourceIssueKind, SourceKnowledgeArtifact,
     SourceKnowledgeCandidate, SourceKnowledgeContractError, SourceKnowledgeFilesystemError,
-    SourceKnowledgeItem, SourceKnowledgeOutcome, SourceValidatorEvaluation,
+    SourceKnowledgeItem, SourceKnowledgeOutcome, SourceKnowledgeResult, SourceValidatorEvaluation,
 )
 
 
@@ -201,28 +207,145 @@ def read_source_knowledge(path, inputs, config):
         raise SourceKnowledgeFilesystemError("ARTIFACT_READ", phase="ARTIFACT") from None
 
 
+def _extracted_document(artifact):
+    return {"schema_version": artifact.schema_version, "preparation_method": artifact.preparation_method,
+            "created_at_utc": artifact.created_at_utc, "outcome": artifact.outcome.value,
+            "source": {"type": "youtube", "video_id": artifact.provenance.video_id},
+            "upstream_segmentation_outcome": artifact.upstream_segmentation_outcome,
+            "provenance": asdict(artifact.provenance),
+            "sections": [{"section_id": proposal.section_id, **extraction_proposal_document(proposal)}
+                         for proposal in artifact.proposals]}
+
+
+def _decode_extracted(document, inputs):
+    try:
+        d = _keys(document, "schema_version preparation_method created_at_utc outcome source "
+                  "upstream_segmentation_outcome provenance sections")
+        p = _keys(d["provenance"], "video_id segmentation silver bronze segmentation_contract_version cleaning_rule_version")
+        provenance = ExtractionProvenance(p["video_id"], *(ArtifactReference(**_keys(p[n], "relative_path sha256 schema_version"))
+            for n in ("segmentation", "silver", "bronze")), p["segmentation_contract_version"], p["cleaning_rule_version"])
+        if (type(d["schema_version"]) is not int or d["schema_version"] != ExtractedSourceKnowledgeArtifact.schema_version
+                or d["preparation_method"] != ExtractedSourceKnowledgeArtifact.preparation_method
+                or d["source"] != {"type": "youtube", "video_id": inputs.provenance.video_id}
+                or provenance != inputs.provenance
+                or d["upstream_segmentation_outcome"] != inputs.upstream_segmentation_outcome
+                or inputs.upstream_segmentation_outcome != "SEGMENTED"):
+            raise ValueError("Extraction-only source context mismatch")
+        _timestamp(d["created_at_utc"])
+        proposals = []
+        for entry, section in zip(_array(d["sections"]), inputs.sections, strict=True):
+            fields = dict(_keys(entry, "section_id extraction_contract_version outcome items extraction_metadata"))
+            section_id = fields.pop("section_id")
+            proposal = decode_extraction_proposal(fields, section_id, inputs.provenance)
+            proposals.append(validate_extraction_proposal(proposal, section))
+        artifact = ExtractedSourceKnowledgeArtifact(d["created_at_utc"], inputs.provenance,
+                                                    inputs.upstream_segmentation_outcome, tuple(proposals))
+        if d["outcome"] != artifact.outcome.value:
+            raise ValueError("Extraction-only source outcome mismatch")
+        return artifact
+    except (ExtractionError, ValueError, TypeError, KeyError, AttributeError, ArithmeticError, RecursionError):
+        raise SourceKnowledgeContractError("EXTRACTED_SOURCE_SCHEMA_OR_EVIDENCE", phase="ARTIFACT") from None
+
+
+def _source_document(content):
+    try:
+        value = strict_json(content.decode("utf-8"))
+        if type(value) is not dict:
+            raise ValueError("Expected source document")
+        return value
+    except (ValueError, UnicodeError, RecursionError):
+        raise SourceKnowledgeContractError("SOURCE_ARTIFACT_SCHEMA", phase="ARTIFACT") from None
+
+
+def load_source_knowledge_context(video_id, *, silver_config=DEFAULT_SILVER_CONFIG,
+                                  segmentation_config=DEFAULT_SEGMENTATION_CONFIG,
+                                  section_validation_config=DEFAULT_SECTION_VALIDATION_CONFIG,
+                                  config=DEFAULT_SOURCE_AUDIT_CONFIG):
+    upstream = {"silver_config": silver_config, "segmentation_config": segmentation_config}
+    path = canonical_source_knowledge_path(video_id, config)
+    try:
+        content = read_source_file(path, config.root)
+    except OSError:
+        raise SourceKnowledgeFilesystemError("ARTIFACT_READ", phase="ARTIFACT") from None
+    d = _source_document(content)
+    if d.get("schema_version") == ExtractedSourceKnowledgeArtifact.schema_version:
+        inputs = load_source_sections(video_id, **upstream)
+        artifact = _decode_extracted(d, inputs)
+    else:
+        inputs = load_source_audit_input(video_id, section_validation_config=section_validation_config, **upstream)
+        artifact = decode_source_artifact(content, inputs)
+    verify_source_snapshot(inputs)
+    return artifact, inputs.sections
+
+
 def load_source_knowledge(video_id, *, silver_config=DEFAULT_SILVER_CONFIG,
                           segmentation_config=DEFAULT_SEGMENTATION_CONFIG,
                           section_validation_config=DEFAULT_SECTION_VALIDATION_CONFIG,
                           config=DEFAULT_SOURCE_AUDIT_CONFIG):
-    inputs = load_source_audit_input(video_id, silver_config=silver_config, segmentation_config=segmentation_config,
-                                     section_validation_config=section_validation_config)
-    artifact = read_source_knowledge(canonical_source_knowledge_path(video_id, config), inputs, config)
-    verify_source_snapshot(inputs)
+    artifact, _ = load_source_knowledge_context(video_id, silver_config=silver_config,
+        segmentation_config=segmentation_config, section_validation_config=section_validation_config, config=config)
     return artifact
 
 
+def prepare_extracted_source_knowledge(video_id, *, extraction_capability=None,
+                                       extraction_config=DEFAULT_EXTRACTION_CONFIG, bronze_config=DEFAULT_BRONZE_CONFIG,
+                                       silver_config=DEFAULT_SILVER_CONFIG, segmentation_config=DEFAULT_SEGMENTATION_CONFIG,
+                                       section_validation_config=DEFAULT_SECTION_VALIDATION_CONFIG,
+                                       config=DEFAULT_SOURCE_AUDIT_CONFIG):
+    """Prepare or reuse canonical source knowledge. None means terminal NO_SEGMENTABLE_CONTENT."""
+    path = canonical_source_knowledge_path(video_id, config)
+    root = resolved_source_path(config.root)
+    for upstream in (bronze_config, silver_config, segmentation_config, section_validation_config):
+        protected = resolved_source_path(upstream.root)
+        if root.is_relative_to(protected) or protected.is_relative_to(root):
+            raise SourceAuditIntegrityError("OVERLAPPING_ROOTS")
+    validate_source_path(path, root)
+    configs = {"silver_config": silver_config, "segmentation_config": segmentation_config,
+               "section_validation_config": section_validation_config, "config": config}
+
+    def read_winner():
+        return load_source_knowledge(video_id, **configs)
+
+    if path.exists():
+        artifact = read_winner()
+        if isinstance(artifact, ExtractedSourceKnowledgeArtifact):
+            verify_source_bronze(artifact.provenance, bronze_config, silver_config)
+        try:
+            filesystem.confirm_durable(path)
+        except OSError:
+            raise SourceKnowledgeFilesystemError("ARTIFACT_DURABILITY", phase="PERSISTENCE") from None
+        return SourceKnowledgeResult(path, False, artifact, 0)
+    inputs = load_source_sections(video_id, silver_config=silver_config, segmentation_config=segmentation_config)
+    if inputs.upstream_segmentation_outcome == "NO_SEGMENTABLE_CONTENT":
+        return None
+    bronze = verify_source_bronze(inputs.provenance, bronze_config, silver_config)
+    inputs = replace(inputs, snapshots=(*inputs.snapshots, bronze))
+    proposals = tuple(extract_knowledge(section, capability=extraction_capability, config=extraction_config)
+                      for section in inputs.sections)
+    artifact = ExtractedSourceKnowledgeArtifact(datetime.now(timezone.utc).isoformat(), inputs.provenance,
+                                                inputs.upstream_segmentation_outcome, proposals)
+    path, created, winner = _publish_artifact(artifact, inputs, config, _extracted_document,
+        lambda content: _decode_extracted(_source_document(content), inputs), read_winner)
+    return SourceKnowledgeResult(path, created, winner, 0)
+
+
 def publish_source_knowledge(artifact, inputs, config):
+    validate_source_artifact(artifact, inputs)
+    path = canonical_source_knowledge_path(inputs.provenance.video_id, config)
+    return _publish_artifact(artifact, inputs, config, source_artifact_document,
+        lambda content: decode_source_artifact(content, inputs), lambda: read_source_knowledge(path, inputs, config))
+
+
+def _publish_artifact(artifact, inputs, config, document, decode, read_winner):
     path = canonical_source_knowledge_path(inputs.provenance.video_id, config)
     temporary, created = None, False
     try:
-        validate_source_artifact(artifact, inputs)
         verify_source_snapshot(inputs)
         validate_source_path(path, config.root, phase="PERSISTENCE")
-        content = (json.dumps(source_artifact_document(artifact), sort_keys=True, ensure_ascii=False, allow_nan=False, indent=2) + "\n").encode("utf-8")
+        content = (json.dumps(document(artifact), sort_keys=True, ensure_ascii=False, allow_nan=False, indent=2) + "\n").encode("utf-8")
         filesystem.prepare_directory(path.parent)
         temporary = filesystem.stage(path.parent, path.stem, content, namespace="source-knowledge")
-        if decode_source_artifact(temporary.read_bytes(), inputs) != artifact:
+        if decode(temporary.read_bytes()) != artifact:
             raise SourceAuditIntegrityError("STAGED_ARTIFACT", phase="PERSISTENCE")
         verify_source_snapshot(inputs)
         try:
@@ -230,7 +353,7 @@ def publish_source_knowledge(artifact, inputs, config):
             created = True
         except FileExistsError:
             pass
-        winner = read_source_knowledge(path, inputs, config)
+        winner = read_winner()
         filesystem.confirm_durable(path)
         verify_source_snapshot(inputs)
         return path, created, winner

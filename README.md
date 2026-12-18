@@ -106,8 +106,8 @@ The repository implements Source Acquisition through durable Bronze and source r
 | Deterministic NFC/whitespace transcript cleaning, versioned canonical Silver, exact Bronze provenance and atomic publication | [Silver cleaning](league_knowledge_platform/silver.py), [API](#silver-transcript-cleaning) |
 | Semantic boundary proposals, deterministic partition validation, bounded correction and durable logical-section/empty outcomes | [Segmentation](league_knowledge_platform/segmentation.py), [provider](league_knowledge_platform/deepseek_segmentation.py), [API](#semantic-silver-segmentation) |
 | Single-section transient KnowledgeItem proposals, application-owned identity and current-section evidence validation | [Extraction](league_knowledge_platform/extraction.py), [provider](league_knowledge_platform/deepseek_extraction.py), [API](#transient-knowledge-extraction) |
-| Five-gate section Judge, full-proposal refinement and atomic reusable validated-section checkpoints | [Validation](league_knowledge_platform/section_validation.py), [checkpoints](league_knowledge_platform/section_knowledge.py), [API](#section-level-semantic-validation) |
-| One-source consolidation, exact input accounting, seven-gate validation and reusable canonical source knowledge | [Audit](league_knowledge_platform/source_audit.py), [artifacts](league_knowledge_platform/source_knowledge.py), [API](#source-level-audit-and-refinement) |
+| Historical section validation, refinement and audited checkpoint compatibility | [Validation](league_knowledge_platform/section_validation.py), [checkpoints](league_knowledge_platform/section_knowledge.py), [API](#section-level-semantic-validation) |
+| Deterministic canonical source assembly and compatibility with historical audited source knowledge | [Audit](league_knowledge_platform/source_audit.py), [artifacts](league_knowledge_platform/source_knowledge.py), [API](#source-level-audit-and-refinement) |
 | Immutable Gold units, stable identities, source-item references, historical merge links and a strict in-memory codec | [Models](league_knowledge_platform/gold_models.py), [validation](league_knowledge_platform/gold_contract.py), [API](#versioned-gold-contract) |
 | Canonical Gold Markdown/metadata pairs, bounded layouts, structural pruning and atomic local snapshot publication | [Documents](league_knowledge_platform/gold_documents.py), [store](league_knowledge_platform/gold_store.py), [API](#canonical-gold-documents) |
 | Historical operation contracts, structural validation and transient interchange | [Governance](league_knowledge_platform/gold_governance.py), [models](league_knowledge_platform/gold_governance_models.py), [API](#gold-integration-governance) |
@@ -128,33 +128,15 @@ Collection returns at most 20 unique unseen candidates. Duration is an eligibili
 
 The run service invokes the Bronze integration API with the original in-memory selected source. Bronze persistence and validation precede catalog registration and the final run-state commit. Discovery, ranking, transcript acquisition and semantic selection do not persist their transient candidates.
 
-The platform as a whole remains in development. Standalone extraction produces transient proposals; section-level validation publishes durable checkpoints, and source audit consolidates them into canonical knowledge for one source. Gold provides model/identity contracts, canonical Markdown/metadata pairs and local snapshot storage. Semantic preparation, the deterministic durable writer/commit boundary and reusable Knowledge Catalog generation are implemented. Retrieval indexing, initial agent-context injection/preflight and query-time answering remain planned while Retrieval development proceeds in parallel. Core V1 live-E2E acceptance is still pending. Knowledge preparation stages are explicit operations outside acquisition-run orchestration. Neither the RQ1 benchmark nor the RQ2 fixed-size baseline/comparison is complete; RQ3 generic-harness work is deferred. Offline tests do not demonstrate live provider availability, semantic model quality or a research advantage.
-The platform as a whole remains in development. Standalone extraction produces transient proposals; section-level validation publishes durable checkpoints, and source audit consolidates them into canonical knowledge for one source. Gold provides model/identity contracts, canonical Markdown/metadata pairs and local snapshot storage. Semantic preparation and the deterministic durable writer/commit boundary are implemented. The derived Knowledge Catalog and retrieval index are implemented; the query-time answering path remains planned while Retrieval development proceeds in parallel. Core V1 live-E2E acceptance is still pending. Knowledge preparation stages are explicit operations outside acquisition-run orchestration. Neither the RQ1 benchmark nor the RQ2 fixed-size baseline/comparison is complete; RQ3 generic-harness work is deferred. Offline tests do not demonstrate live provider availability, semantic model quality or a research advantage.
+Core V1 live end-to-end acceptance and the RQ1 and RQ2 comparisons remain pending. The Knowledge Catalog and derived Index are available. Query-time answering and the research evaluation are separate from Core preparation.
 
 ## Agentic Knowledge Curation
 
-The curator has two logical AI stages, **Knowledge Extraction** and **Knowledge Integration**, followed by a **Deterministic Writer**. Standalone extraction, section-level validation/refinement, source audit, Gold preparation and durable commit are implemented as explicit APIs within the accepted Knowledge Platform architecture. Automatic acquisition-to-curation orchestration is not implemented.
+The active path is **Bronze → Silver cleaning → semantic segmentation → Knowledge Extraction → deterministic source assembly → Gold add/reuse**. These are explicit operations outside the acquisition run. See the [curation architecture](docs/architecture.md#knowledge-layers-and-curator).
 
-Its downstream architecture is **Bronze → deterministic Silver Cleaning → semantic logical segmentation → Knowledge Extraction proposals → section-level semantic validation/checkpoints → Source-Level Audit → SourceKnowledgeArtifact → Existing-Knowledge Inspection → validated Gold preparation → durable Gold/history commit → Updated Structured Knowledge Base**. Bronze retains the selected raw source. Silver segmentation is the single semantic SEGMENT stage; extraction consumes validated CONTENT sections without segmenting again. Source audit produces one-source knowledge; read-only Gold inspection, semantic preparation and durable integration are available independently. See the separate [curation architecture](docs/architecture.md#knowledge-layers-and-curator).
+Use `prepare_extracted_source_knowledge` with an extraction capability after segmentation. It extracts once per CONTENT section and atomically publishes one extraction-only source artifact after checking all proposals. Compatible source artifacts are reused. An extraction-only artifact records its source, section and spans without asserting semantic validation. Historical audited source artifacts remain readable through the same source interface. A technical extraction failure publishes no partial source. A valid empty artifact is reusable and produces no successful Gold record. The existing `NO_SEGMENTABLE_CONTENT` segmentation outcome is terminal and does not invoke extraction.
 
-The standalone [Knowledge Extraction API](#transient-knowledge-extraction) implements EXTRACT and returns transient proposals. The preparation flow includes implemented EXTRACT, section-level VALIDATE and source-wide audit/refinement:
-
-`EXTRACT → VALIDATE → AUDIT/REFINE → VALIDATE → Knowledge Items`
-
-The governing principle is **Agent → Artifact → External Validation → Feedback → Agent**:
-
-```mermaid
-flowchart LR
-    A["Agent"] --> B["Structured Artifact"]
-    B --> V["External Validation"]
-    V -- "Fail: structured feedback" --> F["Feedback"]
-    F --> A
-    V -- "Pass" --> N["Progress to next stage"]
-```
-
-Agents produce structured intermediate artifacts. Explicit validators outside the generating agent's decision determine stage pass/fail. Failed validation returns structured feedback for corrective iteration; progression occurs only after validation succeeds. Validation is a control mechanism, not a guarantee of factual correctness.
-
-Gold integration uses persisted semantic sections and audited source items to prepare contextual blocks. Application code validates evidence, then adds a block to a meaningful topic or reuses an exact existing block with additional support. The [durable Gold layer](#durable-gold-integration) atomically publishes accepted Gold and a source-level success record. Older operation and event records remain readable.
+`integrate_source_knowledge` consumes either source format. It proposes contextual blocks, checks their citations and adds or reuses them in the matching Gold topic. The [durable Gold layer](#durable-gold-integration) atomically publishes Gold and the source-level success record. Older records and events remain readable.
 
 ## Experimental Evaluation
 
@@ -528,6 +510,8 @@ Configure the output allowance with `ExtractionConfig`; `DeepSeekExtractionConfi
 
 ## Section-level semantic validation
 
+This historical API is separate from the active extraction-only preparation path.
+
 One complete CONTENT section and its proposal can be judged, refined and checkpointed independently:
 
 ```python
@@ -569,6 +553,8 @@ Publication uses owned unique staging, flush/validation, atomic non-overwriting 
 `SectionValidationConfig` controls the independent output root, maximum rounds (never above three) and Judge output allowance. `DeepSeekSectionJudgeConfig` controls model, timeouts and response-byte limits. Non-secret defaults are centralized; runtime credentials follow the existing DeepSeek convention. Complete input is never truncated or re-segmented to fit provider capacity. Use independent provider sessions for later section concurrency. Source-wide audit is a separate implemented API; Gold integration, retrieval and queues/workers remain outside this API. See [validated-section decision](docs/adr/013-validated-section-knowledge.md).
 
 ## Source-level audit and refinement
+
+This historical API is separate from the active extraction-only preparation path.
 
 After every CONTENT section has a compatible successful section checkpoint, `process_source_knowledge()` consolidates all validated items from exactly one source. Missing, failed or incompatible required checkpoints prevent processing; ADVERTISEMENT sections are excluded. This explicit operation does not invoke extraction, section validation, acquisition or Gold integration.
 
