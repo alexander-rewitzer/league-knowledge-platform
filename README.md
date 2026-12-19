@@ -174,7 +174,7 @@ The later experiment freeze will specify the corpus/questions and required evide
 
 The planned query-time system is a **stateless, fully agentic multi-hop retriever and answerer**. Each query starts with an automatically supplied compact Knowledge Catalog describing the available Entities, Documents and Topics with valid lookup references. General concepts are discoverable independently of Champion Guides, without an initial model-controlled discovery call or invented semantic links. KnowledgeUnit contents are obtained through retrieval rather than loaded wholesale into the initial prompt.
 
-Catalog generation and immutable reuse are implemented through the [Knowledge Catalog API](#knowledge-catalog). The planned incrementally maintained Retrieval Index is a separate rebuildable projection; future query context must bind it, the Catalog and canonical evidence to the same pinned snapshot. Planned bounded read-only tools retrieve units, context and provenance for evidence-grounded synthesis. Application code validates references; LLMs never create authoritative technical IDs. Current Gold inspection provides preparation-time lookup and lexical search, not a completed query-time Retrieval system.
+Catalog generation and immutable reuse are implemented through the [Knowledge Catalog API](#knowledge-catalog). The incrementally maintained Retrieval Index is a separate rebuildable projection. The [snapshot-bound retrieval tools](#snapshot-bound-retrieval-tools) provide bounded read-only access to units, context and provenance on the same Gold snapshot. Future query orchestration will bind the complete Catalog to that session for evidence-grounded synthesis. Application code validates references; LLMs never create authoritative technical IDs. Current Gold inspection provides preparation-time lookup and lexical search, not a completed query-time Retrieval system.
 
 V1 requires the complete compact Catalog or an explicit failure before the first LLM call if the full initial context and execution reserves cannot fit. No silent truncation or automatic alternative strategy is planned. Catalog overhead belongs in query-time measurement. These are planned capabilities, not delivered answering behavior or evidence of benchmark performance; exact index/model/reranker and numerical resource settings remain open.
 
@@ -761,6 +761,26 @@ Opening reads SQLite in read-only mode, validates its ready profile/snapshot, ha
 The small [qualification runner](tools/qualify_retrieval.py) compares explicitly approved local candidate manifests against reviewed, snapshot-bound labels. Each manifest supplies `name`, `model_path`, the full `profile` document and `approved_for_local_use: true`. The complete bundle inventory must match profile assets; `runtime_versions` pins at least sentence-transformers/transformers/torch/tokenizers. `pooling` is the SHA-256 of compact sorted-key JSON of ordered `(module_class_name, get_config_dict-or-null)` pairs, excluding Transformer modules; model/tokenizer identity is already pinned by the bundle. Profiles can be exported with `profile_document()` and loaded with `decode_embedding_profile()`.
 
 Run `python tools/qualify_retrieval.py --gold-root <root> --cases <reviewed-cases.json> --candidate <local-manifest.json> --candidate <other-local-manifest.json>`. The runner uses private temporary indexes, never changes Gold and never provisions models. It reports per-case ranked support, diagnostic Recall/nDCG/support coverage and cold/warm retrieval-stage latency, without automatically selecting a cost/size winner. The bundled twelve-question synthetic draft is **unreviewed** and has no frozen snapshot binding; [test fixture construction](tests/retrieval_fixtures.py) is not real-source evidence or expert-validated game advice. No model relevance or query-latency results are available until compatible assets and reviewed labels are supplied. Embedding doubles test mechanics only, not quality or representative speed. Synthetic technical qualification is provisional; real-Gold retrieval quality and end-to-end multi-hop answer quality/latency require later empirical validation. Matching configurations can be reused in future baseline comparisons without making Gold labels part of baseline preparation.
+
+## Snapshot-bound retrieval tools
+
+Bind the canonical snapshot and the ready Index opened for it before issuing tool requests.
+
+```python
+from league_knowledge_platform import open_retrieval_tools
+
+# loaded and session come from the Index example above.
+tools = open_retrieval_tools(loaded, session, max_page_size=10)
+hits = tools.search("wave management", limit=5)
+if hits.matches:
+    knowledge_id = hits.matches[0].knowledge_id
+    evidence = tools.get_unit(knowledge_id)
+    provenance = tools.get_provenance(knowledge_id, limit=5)
+```
+
+Search uses the existing vector projection and returns canonical ACTIVE units. Unit lookup preserves historical status and merge references. `inspect_context` pages structural references and accepts a Topic only with its Document ID. `follow_relations` pages explicit edges and the immediate historical successor. `get_provenance` pages the original artifact and source-item references. These lookups are optional and do not require a separate discovery call.
+
+The session stays pinned even when Gold and the Index advance. Tool pages include the bound snapshot, Index generation and embedding profile fingerprint. Invalid limits, unresolved references and unavailable or incompatible projections are explicit errors. A valid search with no candidates returns an empty result. The tools do not build catalogs, repair or synchronize the Index, change canonical files, or invoke an LLM.
 
 ## Gold integration preparation
 
