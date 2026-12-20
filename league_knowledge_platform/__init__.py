@@ -10,6 +10,11 @@ from .retrieval_index import (
     rebuild_retrieval_index, synchronize_retrieval_index, open_retrieval_index,
 )
 
+from .retrieval_tools import (
+    RetrievalDocumentReference, RetrievalRelationTarget, RetrievalToolPage,
+    RetrievalToolSession, RetrievalTopicReference, open_retrieval_tools,
+)
+
 from .knowledge_catalog import (
     CATALOG_SCHEMA_VERSION, CATALOG_CONTRACT_VERSION, KnowledgeCatalog, KnowledgeCatalogError,
     build_knowledge_catalog, generate_knowledge_catalog, encode_knowledge_catalog, require_catalog_snapshot,
@@ -213,6 +218,8 @@ __all__ = [
     "decode_embedding_profile", "profile_document", "normalize_vector", "cosine_score",
     "LocalSentenceTransformerEmbedding", "PinnedRetrievalIndex", "RetrievalMatch", "RetrievalSearchResult",
     "RetrievalSyncResult", "rebuild_retrieval_index", "synchronize_retrieval_index", "open_retrieval_index",
+    "RetrievalDocumentReference", "RetrievalRelationTarget", "RetrievalToolPage",
+    "RetrievalToolSession", "RetrievalTopicReference", "open_retrieval_tools",
     "CATALOG_SCHEMA_VERSION", "CATALOG_CONTRACT_VERSION", "KnowledgeCatalog", "KnowledgeCatalogError",
     "build_knowledge_catalog", "generate_knowledge_catalog", "encode_knowledge_catalog", "require_catalog_snapshot",
     "HISTORY_SCHEMA_VERSION", "EVENT_SCHEMA_VERSION", "DURABLE_INTEGRATION_CONTRACT_VERSION",
