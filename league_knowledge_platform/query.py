@@ -61,7 +61,7 @@ class QueryLimits:
 
     @property
     def initial_reserve(self):
-        return self.tool_reserve_units + self.final_tokens + self.framing_units
+        return self.tool_reserve_units + max(self.action_tokens, self.final_tokens) + self.framing_units
 
 
 @dataclass(frozen=True, slots=True)
@@ -180,6 +180,14 @@ class QueryReport:
             return "no_calls"
         return "unavailable" if self.cost is None else "estimated"
 
+    @property
+    def catalog_cost_basis(self):
+        if self.model_attempts == 0:
+            return "no_calls"
+        if self.catalog_input_cost is None:
+            return "unavailable"
+        return "estimated_share_of_input_cost_by_catalog_prompt_units"
+
 
 @dataclass(frozen=True, slots=True)
 class QueryResult:
@@ -201,7 +209,7 @@ Available tools are search(query,limit,entity_namespace?,entity_key?,domain_key?
 get_unit(knowledge_id), inspect_context(limit,offset?,entity_namespace?,entity_key?,domain_key?,document_id?,topic_id?),
 follow_relations(knowledge_id,limit,offset?) and get_provenance(knowledge_id,limit,offset?).
 A Topic always needs its Document. Cite only units whose bodies were supplied by search or get_unit.
-Ground each factual claim, preserve conditions, and put unresolved competing evidence in conflicts using the same
+Ground each factual claim and preserve conditions. Acknowledge delivered canonical contradictions to cited units. Put unresolved competing evidence in conflicts using the same
 entry shape as claims with at least two knowledge IDs. Use gaps for missing information, and return no claims
 if nothing can be supported. Do not put links or canonical IDs in prose. Supply canonical unit IDs only in knowledge_ids. Return English text."""
 _FINAL = "Return the final JSON answer now. Tool actions are no longer available. State unresolved gaps."
@@ -264,15 +272,17 @@ def _summed(calls, getter):
 
 
 def _cost(pricing, model, usage, catalog_units, prompt_units):
-    if (pricing is None or pricing.model != model or usage.input_tokens is None or usage.output_tokens is None):
+    if pricing is None or pricing.model != model or usage.input_tokens is None:
         return None, None
     hit = usage.cached_input_tokens
     if hit is None and pricing.input_hit != pricing.input_miss:
         return None, None
     hit = hit or 0
     inputs = ((usage.input_tokens - hit) * pricing.input_miss + hit * pricing.input_hit) / Decimal(1000000)
-    output = usage.output_tokens * pricing.output / Decimal(1000000)
     catalog_cost = inputs * catalog_units / prompt_units if prompt_units else None
+    if usage.output_tokens is None:
+        return None, catalog_cost
+    output = usage.output_tokens * pricing.output / Decimal(1000000)
     return inputs + output, catalog_cost
 
 
@@ -359,7 +369,8 @@ class _Query:
         if final:
             messages.append({"role": "user", "content": _FINAL})
         units = self._units(messages)
-        if units + self.limits.final_tokens + self.limits.framing_units > self.limits.context_units:
+        output_tokens = self.limits.final_tokens if final else self.limits.action_tokens
+        if units + output_tokens + self.limits.framing_units > self.limits.context_units:
             raise _Exhausted("CONTEXT_LIMIT")
         return messages, units
 
@@ -507,13 +518,19 @@ class _Query:
             conflicts = self._statements(action["conflicts"], minimum=2)
             cited = {c.knowledge_id for statement in claims + conflicts for c in statement.citations}
             acknowledged = [{c.knowledge_id for c in statement.citations} for statement in conflicts]
-            for identity in cited:
-                for edge in self.evidence[identity].relations:
-                    if edge.kind is GoldRelationKind.CONTRADICTS and edge.target_knowledge_id in cited:
-                        _check(any({identity, edge.target_knowledge_id} <= group for group in acknowledged),
+            for identity, unit in self.evidence.items():
+                for edge in unit.relations:
+                    target = edge.target_knowledge_id
+                    if (edge.kind is GoldRelationKind.CONTRADICTS and target in self.evidence
+                            and (identity in cited or target in cited)):
+                        _check(any({identity, target} <= group for group in acknowledged),
                                "UNACKNOWLEDGED_CONFLICT")
             if not (claims or conflicts):
                 status = "INSUFFICIENT_EVIDENCE" if stop == "FINAL" else "EXHAUSTED"
+            elif stop != "FINAL":
+                status = "PARTIAL"
+                if not gaps:
+                    gaps = ["The retrieval limit was reached before further evidence could be checked."]
             else:
                 status = "PARTIAL" if gaps or conflicts else "ANSWERED"
             self._check_time()
@@ -524,7 +541,11 @@ class _Query:
     def run(self):
         stop = None
         while stop is None:
-            action = self._request(final=False)
+            try:
+                action = self._request(final=False)
+            except _Exhausted as error:
+                stop = error.code
+                break
             _check(type(action) is dict and type(action.get("action")) is str, "INVALID_MODEL_ACTION")
             if action["action"] == "final":
                 return self._answer(action, "FINAL")

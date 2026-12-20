@@ -82,7 +82,7 @@ class QueryTests(unittest.TestCase):
         self.embedding = FakeEmbedding()
         core.initialize_gold_store(self.gold)
         self.champion = document(1, topics=(topic(1, (1,), title="Ahri trading"),),
-            units=(unit(1, content="Hold Charm against an engage.", provenance=(self.a,),
+            units=(unit(1, content="Hold Charm against an engage. Look for wave near safety.", provenance=(self.a,),
                         relations=(core.GoldRelation(core.GoldRelationKind.CONTRADICTS, identity(3)),)),))
         self.general = replace(document(2, topics=(topic(1, (2, 3), title="Wave Management"),),
             units=(unit(2, content="Keep the wave near safety.", provenance=(self.b,)),
@@ -107,6 +107,9 @@ class QueryTests(unittest.TestCase):
 
     def test_independent_batch_then_evidence_dependent_hop_and_early_final(self):
         before = files(self.root)
+        followup_queries = []
+        expected = identity(2)
+
         def first(messages):
             catalog = json.loads(messages[1]["content"].split("\nComplete Catalog (JSON):\n", 1)[1])
             domains = {entity["entity"]["entity_key"]:entity for entity in catalog["entities"]}
@@ -119,17 +122,21 @@ class QueryTests(unittest.TestCase):
         def next_hop(messages):
             group = json.loads(messages[-1]["content"])["tool_results"]
             self.assertEqual([(x["position"], x["tool"]) for x in group], [(1,"search"),(2,"inspect_context")])
-            self.assertEqual(group[0]["result"]["matches"][0]["unit"]["unit"]["knowledge_id"], identity(1))
+            lead = group[0]["result"]["matches"][0]["unit"]["unit"]
+            self.assertEqual(lead["knowledge_id"], identity(1))
+            clue = lead["content"].split("Look for ", 1)[1].rstrip(".")
+            followup_queries.append(clue)
             doc = group[1]["result"]["entries"][0]["document_id"]
             self.assertEqual(group[1]["result"]["entries"][0]["title"], "General Wave Management")
-            return tools(("search", {"query":"Keep the wave near safety", "limit":1,
-                                     "document_id":doc, "topic_id":self.general.topics[0].topic_id}))
+            return tools(("search", {"query":clue, "limit":1, "document_id":doc}))
 
         def end(messages):
             group = json.loads(messages[-1]["content"])["tool_results"]
             followup = group[0]["result"]["matches"][0]["unit"]["unit"]
-            self.assertEqual(followup["knowledge_id"], identity(2))
-            return final(statement("Keep Charm for an engage and position the wave near safety.", identity(1), identity(2)))
+            self.assertEqual(followup["knowledge_id"], expected)
+            if expected == identity(3):
+                return final(conflicts=(statement("Earlier advice conflicts with holding Charm.", identity(1), expected),))
+            return final(statement("Keep Charm for an engage and position the wave near safety.", identity(1), expected))
 
         provider = Provider(first, next_hop, end)
         with ExitStack() as stack:
@@ -149,6 +156,16 @@ class QueryTests(unittest.TestCase):
         self.assertEqual([c.provenance for c in citations], [self.a,self.b])
         self.assertTrue(all(c.url.startswith("https://www.youtube.com/watch?v=") and "&t=" in c.url for c in citations))
         self.assertEqual(files(self.root), before)
+
+        expected = identity(3)
+        new_lead = replace(self.champion.units[0], content="Hold Charm against an engage. Look for Earlier conflicting Charm note.")
+        updated = replace(self.champion, version=replace(self.champion.version, document_version=2),
+                          units=(new_lead,))
+        self.pin((updated, self.general))
+        varied = self.answer(Provider(first, next_hop, end))
+        self.assertEqual(followup_queries, ["wave near safety", "Earlier conflicting Charm note"])
+        self.assertEqual(varied.outcome, "PARTIAL")
+        self.assertEqual({cite.knowledge_id for cite in varied.conflicts[0].citations}, {identity(1), identity(3)})
 
     def test_only_dispatched_members_count_and_failed_batch_never_answers(self):
         provider = Provider(tools(("get_unit",{"knowledge_id":identity(1)}),
@@ -208,6 +225,11 @@ class QueryTests(unittest.TestCase):
         first = tools(("get_unit",{"knowledge_id":identity(1)}))
         limits = core.QueryLimits(model_attempts=2)
         rejected = self.answer(Provider(first, first), limits=limits)
+        no_gaps = self.answer(Provider(first, final(statement("Hold Charm.", identity(1)))), limits=limits)
+        self.assertEqual((no_gaps.outcome, no_gaps.report.stop_reason), ("PARTIAL", "MODEL_LIMIT"))
+        self.assertTrue(no_gaps.gaps)
+        no_claims = self.answer(Provider(first, final()), limits=limits)
+        self.assertEqual((no_claims.outcome, no_claims.report.stop_reason), ("EXHAUSTED", "MODEL_LIMIT"))
         self.assertEqual((rejected.outcome,rejected.report.stop_reason),("FAILED","FINAL_ACTION_REQUIRED"))
         good = self.answer(Provider(first, final(statement("Hold Charm.",identity(1)),gaps=("Unknown matchup",))), limits=limits)
         self.assertEqual((good.outcome,good.report.stop_reason),("PARTIAL","MODEL_LIMIT"))
@@ -244,6 +266,15 @@ class QueryTests(unittest.TestCase):
         self.assertEqual((outside.report.preflight,outside.report.stop_reason),("overflow","KNOWLEDGE_CATALOG_TOO_LARGE"))
         self.assertEqual((outside.report.model_attempts,outside.report.tool_attempts),(0,0))
         self.assertEqual(outside.report.calls,())
+        large_action = replace(limits, action_tokens=20000)
+        edge = normal.report.initial_prompt_units + large_action.initial_reserve
+        wide = self.answer(Provider(final()), limits=replace(large_action, context_units=edge))
+        refused = Provider()
+        overflow = self.answer(refused, limits=replace(large_action, context_units=edge-1))
+        self.assertEqual(wide.report.preflight, "fit")
+        self.assertEqual(overflow.report.preflight, "overflow")
+        self.assertEqual(refused.requests, [])
+        self.assertEqual(overflow.report.model_attempts, 0)
         old_catalog=self.catalog
         self.gold=core.GoldConfig(self.root / "empty-gold")
         core.initialize_gold_store(self.gold)
@@ -291,6 +322,9 @@ class QueryTests(unittest.TestCase):
         claims=(statement("Keep Charm.",identity(1)), statement("Earlier advice differs.",identity(3)))
         mismatch=self.answer(Provider(batch,final(*claims)))
         self.assertEqual(mismatch.report.stop_reason,"UNACKNOWLEDGED_CONFLICT")
+        for claim in claims:
+            hidden = self.answer(Provider(batch, final(claim)))
+            self.assertEqual((hidden.outcome, hidden.report.stop_reason), ("FAILED", "UNACKNOWLEDGED_CONFLICT"))
         qualified=final(*claims, conflicts=(statement("The sources disagree.",identity(1),identity(3)),))
         with patch("league_knowledge_platform.query.load_integration_source",wraps=load_integration_source) as lookup:
             result=self.answer(Provider(batch,qualified))
@@ -337,6 +371,10 @@ class QueryTests(unittest.TestCase):
         self.assertIsNone(unknown.report.cost)
         self.assertEqual(unknown.report.cost_basis,"unavailable")
         self.assertIsNone(unknown.report.usage.output_tokens)
+        partial = self.answer(Provider(final(), metadata={"prompt_tokens":100, "prompt_cache_hit_tokens":20}), pricing=prices)
+        self.assertIsNone(partial.report.cost)
+        self.assertGreater(partial.report.catalog_input_cost, Decimal(0))
+        self.assertEqual(partial.report.catalog_cost_basis, "estimated_share_of_input_cost_by_catalog_prompt_units")
 
 
 class FakeHTTP(requests.adapters.BaseAdapter):
