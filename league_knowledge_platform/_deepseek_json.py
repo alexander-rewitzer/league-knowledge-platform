@@ -23,12 +23,18 @@ def strict_json(content):
         raise ValueError("JSON nesting exceeds the parser's supported depth") from None
 
 
-def read_bounded(response, limit, error):
+def read_bounded(response, limit, error, *, check_deadline=None):
     content = bytearray()
+    if check_deadline is not None:
+        check_deadline()
     for chunk in response.iter_content(chunk_size=4096):
+        if check_deadline is not None:
+            check_deadline()
         if len(content) + len(chunk) > limit:
             raise error("INVALID_OUTPUT", True)
         content.extend(chunk)
+    if check_deadline is not None:
+        check_deadline()
     return bytes(content)
 
 
@@ -55,7 +61,7 @@ def http_failure(status, content, error, *, detailed_errors=False):
 
 
 def complete_json(session, url, body, api_key, timeout, *, read, on_http_failure,
-                  error, length_kind="INVALID_OUTPUT", detailed_errors=False):
+                  error, length_kind="INVALID_OUTPUT", detailed_errors=False, on_metadata=None):
     # Callers retain session/key lifecycle, payload projection and exception mapping.
     with session.post(url, json=body, headers={"Authorization": "Bearer " + api_key},
                       timeout=timeout, allow_redirects=False, stream=True) as response:
@@ -79,6 +85,8 @@ def complete_json(session, url, body, api_key, timeout, *, read, on_http_failure
         if detailed_errors:
             raise error("MALFORMED_RESPONSE_JSON", False) from None
         raise
+    if on_metadata is not None and type(document) is dict:
+        on_metadata(document.get("model"), document.get("usage"))
     if detailed_errors and (type(document) is not dict or type(document.get("choices")) is not list):
         raise error("INVALID_RESPONSE_ENVELOPE", False)
     choices = document["choices"]
