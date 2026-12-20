@@ -29,6 +29,8 @@ from .gold_integration_models import (
 )
 from .gold_integration import prepare_gold_integration, validate_prepared_integration
 from .deepseek_integration import DeepSeekIntegrationConfig, DeepSeekIntegrationAgent
+from .query import QueryError, QueryLimits, QueryPricing, QueryReport, QueryResult, answer_question
+from .deepseek_query import DeepSeekQueryProvider
 
 
 from .gold_inspection_models import (
@@ -232,7 +234,8 @@ __all__ = [
     "IntegrationRound", "IntegrationAgentRequest", "IntegrationValidatorRequest",
     "IntegrationError", "IntegrationOperationalError", "IntegrationValidationFailed",
     "PreparedIntegrationResult", "prepare_gold_integration", "validate_prepared_integration",
-    "DeepSeekIntegrationConfig", "DeepSeekIntegrationAgent",
+    "DeepSeekIntegrationConfig", "DeepSeekIntegrationAgent", "DeepSeekQueryProvider",
+    "QueryError", "QueryLimits", "QueryPricing", "QueryReport", "QueryResult", "answer_question",
     "GoldDocumentStructure", "GoldEntityStructure", "GoldInspection", "GoldInspectionError",
     "GoldInspectionNotFoundError", "GoldInspectionRequestError", "GoldInspectionResult",
     "GoldProvenanceView", "GoldSearchMatch", "GoldSearchPage", "GoldStructureView",

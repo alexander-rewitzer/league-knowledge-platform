@@ -34,8 +34,7 @@ The project does not start from a pre-structured knowledge base. Its preparation
 
 The **Core Knowledge Preparation** path is implemented from Source Acquisition through durable canonical Gold integration, with deterministic reference validation, source provenance, append-only integration history and idempotent replay. **Core V1 is not yet live-E2E accepted**; implementation and offline tests do not establish successful live acceptance.
 
-Retrieval & Answering V1 development proceeds **in parallel with Core closure**, using the existing Gold contracts. Deterministic Knowledge Catalog generation and immutable snapshot-bound reuse are implemented. The Retrieval Index, automatic agent-context injection/preflight and stateless multi-hop answering remain planned. The next research experiments are the RQ1 out-of-the-box systems benchmark and RQ2 fixed-size preparation comparison; generic preparation is deferred. See [Experimental Evaluation](#experimental-evaluation).
-Retrieval & Answering V1 development proceeds **in parallel with Core closure**, using the existing Gold contracts. Its derived Knowledge Catalog and incremental Retrieval Index are implemented; the stateless multi-hop agent remains planned. The next research experiments are the RQ1 out-of-the-box systems benchmark and RQ2 fixed-size preparation comparison; generic preparation is deferred. See [Experimental Evaluation](#experimental-evaluation).
+Retrieval & Answering V1 uses the existing Gold contracts, derived Knowledge Catalog and incremental Retrieval Index. The stateless query path is implemented. Its separate end-to-end acceptance and the [research experiments](#experimental-evaluation) are pending.
 
 ### Data Sources
 
@@ -172,9 +171,9 @@ The later experiment freeze will specify the corpus/questions and required evide
 
 ## Planned Retrieval & Answering V1
 
-The planned query-time system is a **stateless, fully agentic multi-hop retriever and answerer**. Each query starts with an automatically supplied compact Knowledge Catalog describing the available Entities, Documents and Topics with valid lookup references. General concepts are discoverable independently of Champion Guides, without an initial model-controlled discovery call or invented semantic links. KnowledgeUnit contents are obtained through retrieval rather than loaded wholesale into the initial prompt.
+The query-time system is a **stateless multi-hop retriever and answerer**. Each query starts with an automatically supplied compact Knowledge Catalog describing the available Entities, Documents and Topics with valid lookup references. General concepts are discoverable independently of Champion Guides, without an initial model-controlled discovery call or invented semantic links. KnowledgeUnit contents are obtained through retrieval rather than loaded wholesale into the initial prompt.
 
-Catalog generation and immutable reuse are implemented through the [Knowledge Catalog API](#knowledge-catalog). The incrementally maintained Retrieval Index is a separate rebuildable projection. The [snapshot-bound retrieval tools](#snapshot-bound-retrieval-tools) provide bounded read-only access to units, context and provenance on the same Gold snapshot. Future query orchestration will bind the complete Catalog to that session for evidence-grounded synthesis. Application code validates references; LLMs never create authoritative technical IDs. Current Gold inspection provides preparation-time lookup and lexical search, not a completed query-time Retrieval system.
+Catalog generation and immutable reuse are implemented through the [Knowledge Catalog API](#knowledge-catalog). The incrementally maintained Retrieval Index is a separate rebuildable projection. The [snapshot-bound retrieval tools](#snapshot-bound-retrieval-tools) provide bounded read-only access to units, context and provenance on the same Gold snapshot. [Query orchestration](#stateless-retrieval-and-answering) binds the complete Catalog to that session and validates citations against retrieved knowledge and original-source provenance.
 
 V1 requires the complete compact Catalog or an explicit failure before the first LLM call if the full initial context and execution reserves cannot fit. No silent truncation or automatic alternative strategy is planned. Catalog overhead belongs in query-time measurement. These are planned capabilities, not delivered answering behavior or evidence of benchmark performance; exact index/model/reranker and numerical resource settings remain open.
 
@@ -208,9 +207,8 @@ See [V1 scope](docs/scope.md), [architecture](docs/architecture.md), and the [ar
 | Implemented | Durable canonical Gold commit, append-only source integration history and replay |
 | Pending — Core acceptance | Final live-E2E acceptance of the implemented Core Knowledge Preparation path; Core V1 is not yet accepted |
 | Implemented — Retrieval foundation | Deterministic full Knowledge Catalog generation, immutable encoding and snapshot-bound reuse |
-| Parallel development — Retrieval V1 | Planned incremental Retrieval Index, automatic initial Catalog injection/preflight and stateless multi-hop retrieval/answering over stable Gold contracts |
-| Parallel development — Retrieval V1 | Implemented derived Knowledge Catalog and incremental Retrieval Index; stateless multi-hop retrieval/answering remains planned over stable Gold contracts |
-| Planned instrumentation | Raw knowledge-change metrics and query-time observability, including Catalog overhead |
+| Retrieval V1 | Implemented pinned retrieval, complete Catalog preflight, bounded tool batches and grounded answering. Integrated acceptance remains pending. |
+| Instrumentation | Transient query observability, including Catalog overhead, is implemented. Raw knowledge-change metrics remain planned. |
 | Planned — RQ1 | Practical comparison against a strong out-of-the-box major-lab system |
 | Planned — RQ2 | Same-corpus fixed-size baseline comparison, primarily measuring answer quality and end-to-end query latency |
 | Optional later RQ2 analysis | Knowledge Accumulation at matched cumulative corpus checkpoints |
@@ -219,8 +217,7 @@ See [V1 scope](docs/scope.md), [architecture](docs/architecture.md), and the [ar
 | Workstream | Priority and scope |
 | --- | --- |
 | A — Core Knowledge System | Technical implementation through durable canonical Gold and append-only integration history. Live-E2E closure remains open. |
-| B — Retrieval / Answering | Development proceeds in parallel with Core closure. Catalog generation/reuse is implemented; index, context injection and answering remain planned. No completed retrieval benchmark exists. |
-| B — Retrieval / Answering | Development proceeds in parallel with Core closure. Catalog and index are implemented; stateless multi-hop answering remains planned. No completed retrieval benchmark exists. |
+| B — Retrieval / Answering | Stateless answering over the Catalog and Index is implemented. Integrated acceptance and evaluation remain pending. |
 | C — Core experiments | Next priorities: RQ1 practical out-of-the-box comparison, then RQ2 same-corpus Fixed-Size RAG comparison. No baseline implementation begins with this roadmap update. |
 | D — Experimental Evaluation | Later: questions and required evidence → configuration freeze → comparative runs → quality/latency analysis. RQ3 remains conditional and deferred. |
 
@@ -728,7 +725,7 @@ print(catalog.sha256, catalog.byte_length)
 
 Catalog schema/contract versions are both 1. Compact deterministic UTF-8 JSON contains `catalog_schema_version`, `catalog_contract_version`, `snapshot_reference`, `complete` and `entities`. Entity groups sort by namespace/key/exact label, documents by ID, Topics by canonical position, ACTIVE IDs by placement and historical IDs by ID. No strings are normalized. Encoding, digest and byte length are computed once and reused. Frozen models and tuples preserve immutability; deliberate Python bypasses of frozen protections are outside this API's trust boundary.
 
-A valid empty snapshot returns a complete empty catalog. Missing/corrupt/incompatible canonical storage fails without initialization or repair. A mismatched reuse reference raises `KnowledgeCatalogError` with `SNAPSHOT_MISMATCH`; a previously pinned catalog is never relabelled current. Generation and encoding never truncate, rank, filter, summarize or omit entries, and resource failure is explicit. The catalog has no persistent cache, provider/model call, embedding or index dependency. Initial agent-context injection and full-prompt capacity checks remain future answering responsibilities; retrieval indexing is available separately and agentic answering remains planned.
+A valid empty snapshot returns a complete empty catalog. Missing/corrupt/incompatible canonical storage fails without initialization or repair. A mismatched reuse reference raises `KnowledgeCatalogError` with `SNAPSHOT_MISMATCH`; a previously pinned catalog is never relabelled current. Generation and encoding never truncate, rank, filter, summarize or omit entries, and resource failure is explicit. The catalog has no persistent cache, provider/model call, embedding or index dependency. The query entry point owns initial Catalog injection and full-prompt capacity checks. Retrieval indexing remains a separate projection.
 
 ## Derived Retrieval Index
 
@@ -781,6 +778,27 @@ if hits.matches:
 Search uses the existing vector projection and returns canonical ACTIVE units. Unit lookup preserves historical status and merge references. `inspect_context` pages structural references and accepts a Topic only with its Document ID. `follow_relations` pages explicit edges and the immediate historical successor. `get_provenance` pages the original artifact and source-item references. These lookups are optional and do not require a separate discovery call.
 
 The session stays pinned even when Gold and the Index advance. Tool pages include the bound snapshot, Index generation and embedding profile fingerprint. Invalid limits, unresolved references and unavailable or incompatible projections are explicit errors. A valid search with no candidates returns an empty result. The tools do not build catalogs, repair or synchronize the Index, change canonical files, or invoke an LLM.
+
+## Stateless retrieval and answering
+
+The query entry point binds an already loaded Gold snapshot, ready Retrieval Index and matching Knowledge Catalog. It includes the complete compact Catalog in the initial prompt and checks the context budget before any model or retrieval call. One agent can request a bounded batch of independent read-only tools per turn and use those results to choose a follow-up. Its final English answer carries application-validated canonical citations, with explicit gaps and conflicts when applicable.
+
+```python
+from league_knowledge_platform import DeepSeekQueryProvider, QueryLimits, answer_question
+
+# loaded, session and catalog come from the snapshot-bound APIs above.
+with DeepSeekQueryProvider() as provider:
+    result = answer_question(
+        "How should Ahri manage the wave before a roam?",
+        loaded_gold=loaded,
+        pinned_index=session,
+        catalog=catalog,
+        provider=provider,
+        limits=QueryLimits(),
+    )
+```
+
+The example makes provider requests when run with an API key. A local embedding profile and a ready index for the selected Gold snapshot must already be configured. Use source loader configs if the canonical source artifacts are outside their default locations. The result includes a transient report with call order, counts, stop reason, timings, usage and available cost estimates. Technical failures are explicit, and the query path leaves Gold, source artifacts and the index unchanged.
 
 ## Gold integration preparation
 
