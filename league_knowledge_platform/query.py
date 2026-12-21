@@ -42,8 +42,7 @@ class QueryLimits:
     tool_attempts: int = 5
     batch_size: int = 3
     page_size: int = 5
-    context_units: int = 32768
-    tool_reserve_units: int = 8192
+    context_units: int | None = None
     framing_units: int = 512
     action_tokens: int = 512
     final_tokens: int = 1536
@@ -53,6 +52,8 @@ class QueryLimits:
 
     def __post_init__(self):
         for name, value in asdict(self).items():
+            if name == "context_units" and value is None:
+                continue
             if name in ("wall_seconds", "provider_seconds"):
                 _check(type(value) in (float, int) and 0 < value < math.inf, "INVALID_LIMITS")
             else:
@@ -61,7 +62,10 @@ class QueryLimits:
 
     @property
     def initial_reserve(self):
-        return self.tool_reserve_units + max(self.action_tokens, self.final_tokens) + self.framing_units
+        return self.output_tokens(final=False) + self.framing_units
+
+    def output_tokens(self, *, final):
+        return self.final_tokens if final else max(self.action_tokens, self.final_tokens)
 
 
 @dataclass(frozen=True, slots=True)
@@ -336,11 +340,16 @@ class _Query:
         _check(_text(question), "INVALID_QUESTION")
         start = self.clock()
         try:
+            model_window = getattr(self.provider, "context_window_tokens", None)
+            _check(model_window is None or type(model_window) is int and model_window > 0, "INVALID_CONTEXT_WINDOW")
+            window = min((n for n in (model_window, self.limits.context_units) if n is not None), default=None)
+            _check(window is not None, "CONTEXT_WINDOW_UNAVAILABLE")
+            self.limits = replace(self.limits, context_units=window)
             self.tools = open_retrieval_tools(loaded_gold, pinned_index, max_page_size=self.limits.page_size)
             self.snapshot, self.generation = self.tools.snapshot_reference, self.tools.generation
             self.profile = self.tools.profile_sha256
             require_catalog_snapshot(catalog, self.snapshot)
-        except (RetrievalIndexError, KnowledgeCatalogError):
+        except (QueryError, RetrievalIndexError, KnowledgeCatalogError):
             self.preflight = "binding_failed"
             raise
         finally:
@@ -369,7 +378,7 @@ class _Query:
         if final:
             messages.append({"role": "user", "content": _FINAL})
         units = self._units(messages)
-        output_tokens = self.limits.final_tokens if final else self.limits.action_tokens
+        output_tokens = self.limits.output_tokens(final=final)
         if units + output_tokens + self.limits.framing_units > self.limits.context_units:
             raise _Exhausted("CONTEXT_LIMIT")
         return messages, units
@@ -392,7 +401,7 @@ class _Query:
             usage = QueryUsage.reported(raw_usage)
 
         try:
-            action = self.provider.complete(messages, max_tokens=self.limits.final_tokens if final else self.limits.action_tokens,
+            action = self.provider.complete(messages, max_tokens=self.limits.output_tokens(final=final),
                                             timeout=min(remaining, self.limits.provider_seconds),
                                             response_bytes=self.limits.response_bytes,
                                             check_deadline=self._check_time, on_metadata=metadata)
@@ -461,8 +470,6 @@ class _Query:
                 units.update(delivered)
             extra = ({"role": "assistant", "content": json_value(action)},
                      {"role": "user", "content": json_value({"tool_results": results})})
-            if self._units([*self.transcript, *extra]) > self.limits.tool_reserve_units:
-                raise _Exhausted("CONTEXT_LIMIT")
             self._messages(final=True, extra=extra)
             self._check_time()
             self.transcript.extend(extra)

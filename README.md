@@ -783,6 +783,8 @@ The session stays pinned even when Gold and the Index advance. Tool pages includ
 
 The query entry point binds an already loaded Gold snapshot, ready Retrieval Index and matching Knowledge Catalog. It includes the complete compact Catalog in the initial prompt and checks the context budget before any model or retrieval call. One agent can request a bounded batch of independent read-only tools per turn and use those results to choose a follow-up. Its final English answer carries application-validated canonical citations, with explicit gaps and conflicts when applicable.
 
+The context check uses the configured model's context window and reserves space for the generated answer. Complete tool results share that window with the Catalog. Use `token_counter` for model-specific accounting or the default conservative UTF-8 byte estimate. A custom provider can declare `context_window_tokens` or pass its known window through `QueryLimits(context_units=...)`.
+
 ```python
 from league_knowledge_platform import DeepSeekQueryProvider, QueryLimits, answer_question
 
