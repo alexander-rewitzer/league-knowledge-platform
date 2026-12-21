@@ -99,7 +99,7 @@ flowchart TD
 | --- | --- | --- |
 | Bronze | Retain only the admitted source's raw transcript and available provenance. | Selected source material and source identity. |
 | Silver | Deterministic NFC/whitespace cleaning followed by the single semantic boundary/kind proposal and deterministic partition validation. | Versioned cleaned transcripts and durable logical-section/empty outcomes, preserving source content and provenance. |
-| Knowledge Curator | Process one Silver source at a time after inspecting relevant existing Gold knowledge. | Governed changes or a recorded no-change outcome. |
+| Knowledge Curator | Assemble one canonical source artifact, then propose supported blocks and add or reuse Gold. | A complete source artifact and an atomic Gold/history commit for useful add/reuse. A no-useful result creates no successful integration record. |
 | Gold | Maintain current structured League knowledge in an adaptive, versioned Markdown Knowledge Wiki. | Canonical knowledge with provenance and visible contradictions. |
 
 ### Gold contract and canonical document persistence
@@ -122,7 +122,7 @@ Markdown and metadata are jointly canonical. ACTIVE content is marked by stable 
 
 The local store stages complete immutable snapshots, validates all pairs and global references, then atomically selects one through `CURRENT.json` under a minimal local publication guard. Read-only loaders pin that selection. The manifest is integrity/routing metadata, not a second knowledge database. Unselected leftovers are ignored; corruption and stale bases fail explicitly. The durable integration layer uses unselected staging and one shared Gold/history selector. Section proposals and deterministic construction remain separate from publication. Index maintenance is explicit. The answering API reads a ready Index pinned to the selected snapshot. See [canonical-document decision](adr/015-canonical-gold-documents.md).
 
-### Integration governance
+### Historical integration governance
 
 The historical [governance layer](api-reference.md#gold-integration-governance) defines exactly seven transient operation contracts. NO_CHANGE represents already-covered knowledge, CREATE genuinely new knowledge, ENRICH substantive detail to the same unit, REWRITE substantive reformulation of that identity, MERGE consolidation into one existing survivor, LINK a minimal supported relation, and FLAG_CONFLICT preserved unresolved incompatibility. No autonomous DELETE or alias exists.
 
@@ -131,7 +131,7 @@ flowchart LR
     O["Typed operation intent"] --> V["Pure structural validation"]
     S["Trusted source references and Gold context"] --> V
     V --> I["Structurally valid intent"]
-    R["Governance appropriateness rules"] -.-> P["Semantic Integration preparation and Validator"]
+    R["Governance appropriateness rules"] -.-> P["Historical semantic preparation and Validator"]
     I -.-> P
     P -. "Semantic PASS" .-> W["Deterministic prepared result; separate durable commit"]
 ```

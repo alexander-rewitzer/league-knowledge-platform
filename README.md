@@ -98,7 +98,7 @@ Clone the repository, open a shell at its root, and use Python 3.10 or newer. Th
 ```sh
 python --version
 python -m unittest discover -s tests -p "test_knowledge_catalog*.py" -v
-python -m unittest discover -s tests -p "test_core_e2e.py" -v
+python -m unittest discover -s tests -p "test_extracted_source_knowledge.py" -v
 ```
 
-Follow the [offline getting-started guide](docs/getting-started.md) for a temporary Gold store walkthrough and catalog maintenance. See the [architecture](docs/architecture.md), [V1 scope](docs/scope.md), [Python API reference](docs/api-reference.md) and [architecture decisions](docs/adr/) for implementation details.
+Follow the [offline getting-started guide](docs/getting-started.md) for a temporary Gold store walkthrough, [scripted answering tests](docs/getting-started.md#test-answering-with-a-scripted-provider) and catalog maintenance. See the [architecture](docs/architecture.md), [V1 scope](docs/scope.md), [Python API reference](docs/api-reference.md) and [architecture decisions](docs/adr/) for implementation details.
