@@ -1,10 +1,10 @@
 # Architecture
 
-The Knowledge Platform implements incremental source preparation and canonical Gold integration, with query-time Retrieval V1 developing in parallel with pending live Core acceptance. League of Legends is the experimental domain. Research prioritizes the complete-system comparison against a strong out-of-the-box product (RQ1), then agentic preparation versus same-corpus fixed-size chunking (RQ2). Generic preparation is conditional deferred RQ3. These are unproven hypotheses; the experiment view below does not change the accepted implementation contracts.
+The Knowledge Platform implements incremental source preparation, canonical Gold integration and query-time retrieval and answering. Both V1 workstreams passed technical acceptance. League of Legends is the experimental domain for the planned RQ1 systems comparison and RQ2 matched-corpus preparation comparison. Generic preparation is deferred to RQ3.
 
 ## V1 acquisition and compilation flow
 
-The architecture has three separate views. Source Acquisition integrates selected transient sources into Bronze through resumable orchestration. Explicit deterministic Silver cleaning and semantic logical segmentation are implemented at persisted artifact boundaries. Section extraction produces transient proposals. Deterministic source assembly publishes canonical extraction-only source knowledge. Historical audited sources retain their original lineage. Validated Gold preparation and durable Gold commit/history are implemented as explicit operations; end-to-end Core Pipeline acceptance and the comparative experiment remain pending. These views preserve the existing Bronze/Silver/Gold responsibilities and local-first design.
+The architecture separates source acquisition, knowledge curation, retrieval and answering, and experimental evaluation. Acquisition registers a source after durable Bronze publication. Curation publishes canonical source knowledge and integrates compatible artifacts into Gold. Retrieval binds the resulting Gold snapshot to its Catalog and Index.
 
 | View | Current status |
 | --- | --- |
@@ -171,7 +171,7 @@ flowchart LR
     X["Validated pinned Gold X"] --> B["Complete structural projection"]
     B --> C["Immutable Catalog for X"]
     C --> R["Reuse object and encoded bytes for X"]
-    R -.-> A["Future initial agent context and capacity checks"]
+    R -.-> A["Initial agent context and capacity checks"]
 ```
 
 Construction validates the held complete snapshot without filesystem I/O; the convenience generator explicitly invokes the existing canonical loader, including coordinated-history validation. Repeated queries may retain the matching snapshot and catalog, then check the reference and obtain cached encoding without loading or rebuilding either. Catalog generation and retrieval indexing are independent. The catalog never refreshes CURRENT or determines whether its reference is still current; consumers must bind it to the same canonical evidence and derived projection. Missing/corrupt storage, invalid input and mismatched reuse fail explicitly. Complete generation has no model-context cutoff or silent omission. No persistent catalog store, embedding, agent loop or prompt preflight is introduced.

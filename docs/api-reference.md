@@ -297,8 +297,6 @@ The application checks the proposal and exact evidence membership before publish
 
 This entry point documents the historical audited path and its existing checkpoints. The active source preparation path uses [canonical extraction-only source assembly](#canonical-extraction-only-source-assembly).
 
-This historical API is separate from the active extraction-only preparation path.
-
 One complete CONTENT section and its proposal can be judged, refined and checkpointed independently:
 
 ```python
@@ -575,7 +573,7 @@ The session stays pinned even when Gold and the Index advance. Tool pages includ
 
 The query entry point binds an already loaded Gold snapshot, ready Retrieval Index and matching Knowledge Catalog. It includes the complete compact Catalog in the initial prompt and checks the context budget before any model or retrieval call. One agent can request a bounded batch of independent read-only tools per turn and use those results to choose a follow-up. Its final English answer carries application-validated canonical citations, with explicit gaps and conflicts when applicable.
 
-The context check uses the configured provider model's context window unless the caller supplies an explicit `QueryLimits(context_units=...)` capacity. The entire initial prompt includes the Catalog and reserves room for model output. Complete tool results use the same window. Supply `token_counter` for model-specific accounting, or use the default conservative UTF-8 byte estimate. An oversized initial context fails before model or retrieval calls. An unknown provider capacity requires an explicit limit.
+The context check uses the smaller of the provider model's declared window and `QueryLimits(context_units=...)` when both are supplied. It uses the single available value otherwise. The caller must supply a limit when the provider declares no window. The entire initial prompt includes the Catalog and reserves room for model output. Complete tool results use the same window. Supply `token_counter` for model-specific accounting, or use the default conservative UTF-8 byte estimate. An oversized initial context fails before model or retrieval calls.
 
 ```python
 from league_knowledge_platform import DeepSeekQueryProvider, QueryLimits, answer_question
