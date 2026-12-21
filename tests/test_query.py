@@ -36,6 +36,7 @@ def final(*claims, gaps=(), conflicts=()):
 
 class Provider:
     model = "offline-model"
+    context_window_tokens = 1_048_576
 
     def __init__(self, *steps, metadata=None):
         self.steps = iter(steps)
@@ -167,6 +168,52 @@ class QueryTests(unittest.TestCase):
         self.assertEqual(varied.outcome, "PARTIAL")
         self.assertEqual({cite.knowledge_id for cite in varied.conflicts[0].citations}, {identity(1), identity(3)})
 
+    def test_large_three_search_batch_preserves_every_block_and_citation(self):
+        searches = (
+            "Ahri wave management trading aggressive mid laner",
+            "Ahri invade support wave control rotation timing",
+            "Ahri Q usage wave control ability leveling order",
+        )
+        self.embedding = FakeEmbedding(replace(self.embedding.profile, max_tokens=768))
+        documents = []
+        expected = {}
+        for document_number, search in enumerate(searches, start=3):
+            ids = range(document_number * 10, document_number * 10 + 5)
+            blocks = tuple(unit(n, content=f"{search}. " * 48 + f"End of block {n}.", provenance=(self.a,))
+                           for n in ids)
+            documents.append(document(document_number, topics=(topic(1, ids),), units=blocks,
+                                      domain=f"test-domain-{document_number}"))
+            expected.update({block.knowledge_id: block.content for block in blocks})
+        self.gold = core.GoldConfig(self.root / "large-batch-gold")
+        core.initialize_gold_store(self.gold)
+        self.pin(tuple(documents))
+        before = files(self.root)
+        batch = tools(*(("search", {"query": search, "limit": 5, "document_id": doc.document_id})
+                        for search, doc in zip(searches, documents)))
+        encoded_catalog = core.encode_knowledge_catalog(self.catalog).decode("utf-8")
+
+        def finish(messages):
+            self.assertEqual(messages[1]["content"].split("\nComplete Catalog (JSON):\n", 1)[1], encoded_catalog)
+            self.assertGreater(len(messages[3]["content"].encode("utf-8")), 32768)
+            group = json.loads(messages[3]["content"])["tool_results"]
+            self.assertEqual([entry["position"] for entry in group], [1, 2, 3])
+            claims = []
+            for entry, doc in zip(group, documents):
+                matches = [match["unit"]["unit"] for match in entry["result"]["matches"]]
+                self.assertEqual({u["knowledge_id"]: u["content"] for u in matches},
+                                 {u.knowledge_id: expected[u.knowledge_id] for u in doc.units})
+                claims.extend(statement(u["content"], u["knowledge_id"]) for u in matches)
+            return final(*claims)
+
+        provider = Provider(batch, finish)
+        result = self.answer(provider)
+        self.assertEqual((result.outcome, result.report.stop_reason), ("ANSWERED", "FINAL"))
+        self.assertEqual((result.report.model_attempts, result.report.tool_attempts), (2, 3))
+        self.assertEqual({c.knowledge_id for claim in result.claims for c in claim.citations}, set(expected))
+        self.assertEqual(set(result.report.evidence_ids), set(expected))
+        self.assertTrue(all(call[1]["max_tokens"] == core.QueryLimits().final_tokens for call in provider.requests))
+        self.assertEqual(files(self.root), before)
+
     def test_only_dispatched_members_count_and_failed_batch_never_answers(self):
         provider = Provider(tools(("get_unit",{"knowledge_id":identity(1)}),
                                   ("get_unit",{"knowledge_id":identity(999)}),
@@ -284,6 +331,48 @@ class QueryTests(unittest.TestCase):
                          ("FAILED",0,"binding_failed"))
         self.assertEqual(self.answer(Provider(final())).outcome,"INSUFFICIENT_EVIDENCE")
 
+    def test_context_window_resolves_from_model_or_explicit_configuration(self):
+        flash = core.DeepSeekQueryProvider()
+        self.assertEqual(flash.context_window_tokens, 1_048_576)
+        self.assertEqual(core.DeepSeekQueryProvider(model="deepseek-v4-pro").context_window_tokens, 1_048_576)
+        self.assertIsNone(core.DeepSeekQueryProvider(model="custom-deployment").context_window_tokens)
+        provider = Provider(final())
+        provider.context_window_tokens = flash.context_window_tokens
+        result = self.answer(provider, limits=core.QueryLimits(context_units=2_000_000))
+        self.assertEqual(result.report.limits.context_units, flash.context_window_tokens)
+
+        provider = Provider(final())
+        provider.context_window_tokens = None
+        missing = self.answer(provider)
+        self.assertEqual((missing.outcome, missing.report.stop_reason), ("FAILED", "CONTEXT_WINDOW_UNAVAILABLE"))
+        self.assertFalse(provider.requests)
+        configured = self.answer(provider, limits=core.QueryLimits(context_units=120_000))
+        self.assertEqual(configured.report.limits.context_units, 120_000)
+        self.assertEqual(configured.report.preflight, "fit")
+
+    def test_full_batch_fit_and_overflow_use_the_existing_token_counter(self):
+        batch = tools(("get_unit", {"knowledge_id": identity(1)}))
+        answer = final(statement("Hold Charm in lane.", identity(1)))
+        limits = core.QueryLimits(model_attempts=2)
+
+        def count_tokens(payload):
+            return len(payload) // 2 + 1
+
+        normal = self.answer(Provider(batch, answer), limits=limits, token_counter=count_tokens)
+        self.assertEqual(normal.report.unit_basis, "configured_counter")
+        needed = normal.report.calls[-1].prompt_units + limits.final_tokens + limits.framing_units
+        exact = self.answer(Provider(batch, answer), limits=replace(limits, context_units=needed),
+                            token_counter=count_tokens)
+        self.assertEqual((exact.outcome, exact.report.stop_reason), ("PARTIAL", "MODEL_LIMIT"))
+        self.assertEqual(exact.claims[0].citations[0].knowledge_id, identity(1))
+
+        refused = Provider(batch)
+        over = self.answer(refused, limits=replace(limits, context_units=needed - 1), token_counter=count_tokens)
+        self.assertEqual((over.outcome, over.report.stop_reason), ("EXHAUSTED", "CONTEXT_LIMIT"))
+        self.assertEqual(len(refused.requests), 1)
+        self.assertEqual(over.report.tool_attempts, 1)
+        self.assertEqual(over.report.evidence_ids, ())
+
     def test_held_query_survives_gold_and_index_advancement(self):
         old_reference = self.loaded.reference
         old_generation = self.index.generation
@@ -312,10 +401,6 @@ class QueryTests(unittest.TestCase):
         self.assertEqual(checked.report.stop_reason,"INVALID_FINAL_ACTION")
         result=self.answer(Provider(tools(("inspect_context",{"document_id":self.champion.document_id,"limit":1})),citation))
         self.assertEqual(result.report.stop_reason,"UNKNOWN_CITATION")
-        result=self.answer(Provider(tools(("get_unit",{"knowledge_id":identity(1)})),citation),
-                           limits=core.QueryLimits(tool_reserve_units=8))
-        self.assertEqual((result.outcome,result.report.stop_reason),("EXHAUSTED","CONTEXT_LIMIT"))
-        self.assertEqual((result.report.model_attempts,result.report.tool_attempts),(1,1))
 
     def test_conflicts_citation_validation_and_source_load_once(self):
         batch=tools(("get_unit",{"knowledge_id":identity(1)}),("get_unit",{"knowledge_id":identity(3)}))

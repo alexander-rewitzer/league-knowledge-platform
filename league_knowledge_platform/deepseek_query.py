@@ -6,6 +6,15 @@ from .gold_integration_models import IntegrationOperationalError
 from .query import QueryError
 
 
+# https://api-docs.deepseek.com/quick_start/pricing/
+_CONTEXT_WINDOWS = {
+    "deepseek-flash": 1_048_576,
+    "deepseek-v4-pro": 1_048_576,
+    "deepseek-v4-flash": 1_048_576,
+    "deepseek-v4-flash-vision-exp": 1_048_576,
+}
+
+
 class DeepSeekQueryProvider(_IntegrationJSONAdapter):
     """Use the existing session/key lifecycle and bounded JSON transport."""
 
@@ -15,6 +24,10 @@ class DeepSeekQueryProvider(_IntegrationJSONAdapter):
     @property
     def model(self):
         return self.config.model
+
+    @property
+    def context_window_tokens(self):
+        return _CONTEXT_WINDOWS.get(self.model)
 
     def complete(self, messages, *, max_tokens, timeout, response_bytes, check_deadline, on_metadata):
         try:
