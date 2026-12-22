@@ -42,12 +42,20 @@ Exit the interpreter and run these commands from the repository root:
 
 ```sh
 python -m unittest discover -s tests -p "test_knowledge_catalog*.py" -v
-python -m unittest discover -s tests -p "test_core_e2e.py" -v
+python -m unittest discover -s tests -p "test_extracted_source_knowledge.py" -v
 ```
 
-The Catalog tests include nonempty hierarchy and failure/reuse cases. The Core tests compose production stage APIs using scripted semantics and synthetic sources, including durable Gold/history behavior. Both commands need only the standard library and use temporary local state. They make no live provider calls and do not process a real-source acceptance set. Passing them does not establish live-E2E acceptance or a research result.
+The Catalog tests cover snapshot binding and reuse. The extraction-only tests use synthetic sources to exercise active Core preparation, both source lineages, incremental indexing and durable replay. The two commands need only the standard library and use temporary local state. For historical seven-operation Gold compatibility, run `python -m unittest discover -s tests -p "test_core_e2e.py" -v`.
 
-For the full test command and adapter dependencies, see the [development workflow](development-workflow.md#4-validate-and-self-review) and [caption testing instructions](../README.md#transient-english-caption-acquisition). Optional dependencies are needed for the corresponding SDK/HTTP adapter coverage; installing them may require network access. The two focused commands above do not require those dependencies.
+For the full test command and adapter dependencies, see the [development workflow](development-workflow.md#4-validate-and-self-review) and [caption testing instructions](api-reference.md#transient-english-caption-acquisition). Optional dependencies are needed for the corresponding SDK/HTTP adapter coverage; installing them may require network access. The two focused commands above do not require those dependencies.
+
+### Test answering with a scripted provider
+
+The answering tests use scripted model replies and a synthetic HTTP adapter. Install the optional [HTTP transport dependencies](../requirements-selection.txt) first. Running the tests requires no credentials or embedding model weights.
+
+```sh
+python -m unittest discover -s tests -p "test_query.py" -v
+```
 
 ## Champion catalog maintenance (online)
 
@@ -69,8 +77,8 @@ python scripts/champion_targets.py generate --output .state/champion-targets.jso
 python scripts/champion_targets.py check --output .state/champion-targets.json
 ```
 
-These maintenance commands use public Data Dragon HTTP endpoints and do not require `YOUTUBE_API_KEY`. In contrast, the offline `load_targets()` call validates the committed local artifact without a Riot request. New acquisition runs use the current target catalog; existing runs retain their original immutable target snapshot. See [run/resume semantics](../README.md#resumable-acquisition-runs).
+These maintenance commands use public Data Dragon HTTP endpoints and do not require `YOUTUBE_API_KEY`. In contrast, the offline `load_targets()` call validates the committed local artifact without a Riot request. New acquisition runs use the current target catalog; existing runs retain their original immutable target snapshot. See [run/resume semantics](api-reference.md#resumable-acquisition-runs).
 
 ## Deliberately enable live components later
 
-Follow the relevant [API examples](../README.md#usage-and-development) only when you intend to make source/provider calls. Caption and semantic adapters have separate optional requirements files and runtime credentials. `.env.example` lists the environment variables; APIs do not automatically load `.env`, so the launcher must provide them. The offline examples above do not acquire captions, call an LLM, synchronize an index or run the planned answering agent.
+Follow the relevant [API examples](api-reference.md) only when you intend to make source/provider calls. Caption and semantic adapters have separate optional requirements files and runtime credentials. `.env.example` lists the environment variables; APIs do not automatically load `.env`, so the launcher must provide them. The offline examples above do not acquire captions, call an LLM, synchronize an index or invoke the answering agent.
