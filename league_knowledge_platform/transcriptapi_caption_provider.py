@@ -149,7 +149,7 @@ class TranscriptAPICaptionProvider:
             raise CaptionProviderError(TranscriptFailureKind.QUOTA, retry_at_utc=retry_at)
         if status == 404:
             code = _response_object(response).get("code")
-            if code == "no_captions":
+            if code in ("no_captions", "live_not_started"):
                 raise CaptionUnavailable(TranscriptUnavailableReason.NO_CAPTIONS)
             if code == "no_transcript_for_requested_languages":
                 raise CaptionUnavailable(TranscriptUnavailableReason.NO_ENGLISH)

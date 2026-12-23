@@ -200,6 +200,24 @@ class AcquisitionRunTests(unittest.TestCase):
         self.assertEqual(service.start_new_run(self.path).integrated, 1)
         self.assertEqual(primary.calls, ["AhriVideo", "OtherVideo"])
 
+    def test_primary_only_resume_honors_a_caller_supplied_cooldown(self):
+        run_id = "primary-cooldown"
+        self.repository.create_run(run_id, load_catalog(self.path), NOW)
+        current = NOW
+        deadline = NOW + timedelta(hours=1)
+        service = self.service(clock=lambda: current, primary_caption_retry_at_utc=deadline)
+
+        paused = service.resume_run(run_id)
+        self.assertEqual((paused.status, paused.caption_stop_reason),
+                         (RunStatus.RESUMABLE, TargetFailureKind.RATE_LIMIT))
+        self.assertEqual(paused.primary_caption_retry_at_utc, deadline)
+        self.assertEqual(service.discovery.calls, [])
+        self.assertEqual(service.caption_provider.calls, [])
+        self.assertEqual([t.attempt_count for t in self.repository.list_targets(run_id)], [0, 0, 0])
+
+        current = deadline
+        self.assertEqual(service.resume_run(run_id).integrated, 3)
+
     def test_completed_noop_resumes_preserve_original_finalization(self):
         current = NOW
         service = self.service(clock=lambda: current)

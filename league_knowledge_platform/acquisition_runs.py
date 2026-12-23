@@ -157,12 +157,16 @@ class AcquisitionRunService:
             if target.terminal:
                 continue
             now = self._now()
-            if (self.fallback_caption_provider is not None
-                    and self._primary_caption_retry_at_utc is not None
-                    and self._fallback_caption_retry_at_utc is not None
-                    and now < min(self._primary_caption_retry_at_utc, self._fallback_caption_retry_at_utc)):
-                summary = self.repository.finish_invocation(run_id, now)
-                return self._with_caption_status(summary, stop_reason=self._fallback_stop_kind)
+            if self._primary_caption_retry_at_utc is not None and now < self._primary_caption_retry_at_utc:
+                stop_kind = None
+                if self.fallback_caption_provider is None:
+                    stop_kind = TargetFailureKind.RATE_LIMIT
+                elif (self._fallback_caption_retry_at_utc is not None
+                      and now < self._fallback_caption_retry_at_utc):
+                    stop_kind = self._fallback_stop_kind
+                if stop_kind is not None:
+                    summary = self.repository.finish_invocation(run_id, now)
+                    return self._with_caption_status(summary, stop_reason=stop_kind)
             attempt = self.repository.begin_attempt(run_id, target.target.id, now)
             try:
                 outcome = self._process_target(

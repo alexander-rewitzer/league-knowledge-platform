@@ -99,6 +99,21 @@ class TranscriptAPICaptionProviderTests(unittest.TestCase):
                 self.assertEqual(result.outcomes[0].unavailable_reason, expected)
                 self.assertEqual(len(adapter.calls), 1)
 
+    def test_a_scheduled_video_without_captions_does_not_block_the_next_candidate(self):
+        next_video = "fixture0002"
+        adapter = CaptionHTTPFixture([
+            info(MANUAL),
+            transcript({"code": "live_not_started"}, 404),
+            ("GET", URL + "info?", {"video_id": next_video, "available_languages": [MANUAL]}, 200),
+            transcript(TRANSCRIPT.replace(VIDEO, next_video)),
+        ])
+        with TranscriptAPICaptionProvider(KEY, http_adapter=adapter) as provider:
+            result = acquire_transcripts(shortlist(VIDEO, next_video), provider=provider)
+        self.assertEqual(result.outcomes[0].unavailable_reason, TranscriptUnavailableReason.NO_CAPTIONS)
+        self.assertEqual([item.track.video_id for item in result.transcripts], [next_video])
+        self.assertEqual([item.shortlist_position for item in result.transcripts], [1])
+        self.assertFalse(adapter.script)
+
     def test_malformed_and_mismatched_response_is_technical_without_another_request(self):
         for body, expected in (
             ("invalid JSON", TranscriptFailureKind.MALFORMED_RESPONSE),
