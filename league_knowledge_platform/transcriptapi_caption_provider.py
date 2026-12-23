@@ -118,12 +118,13 @@ class TranscriptAPICaptionProvider:
         if self._closed:
             raise CaptionProviderError(TranscriptFailureKind.CONFIGURATION)
         try:
-            response = self._session.get(
+            with self._session.get(
                 f"{_BASE_URL}/{operation}", params={"video_url": video_id, **params},
                 timeout=(DEFAULT_TRANSCRIPT_CONFIG.connect_timeout_seconds,
                          DEFAULT_TRANSCRIPT_CONFIG.read_timeout_seconds),
-                allow_redirects=False,
-            )
+                allow_redirects=False, stream=True,
+            ) as response:
+                return self._read_response(response, video_id)
         except self._requests.exceptions.Timeout:
             raise CaptionProviderError(TranscriptFailureKind.TIMEOUT) from None
         except (self._requests.exceptions.ChunkedEncodingError,
@@ -132,6 +133,7 @@ class TranscriptAPICaptionProvider:
         except self._requests.exceptions.RequestException:
             raise CaptionProviderError(TranscriptFailureKind.NETWORK) from None
 
+    def _read_response(self, response, video_id: str) -> dict:
         status = response.status_code
         if status == 429:
             raise CaptionProviderError(
@@ -139,7 +141,12 @@ class TranscriptAPICaptionProvider:
                 retry_at_utc=_retry_after_at(response.headers.get("Retry-After")),
             )
         if status == 402:
-            raise CaptionProviderError(TranscriptFailureKind.QUOTA, retry_at_utc=_quota_reset(response))
+            # The status is authoritative even when optional reset details cannot be read.
+            try:
+                retry_at = _quota_reset(response)
+            except self._requests.exceptions.RequestException:
+                retry_at = None
+            raise CaptionProviderError(TranscriptFailureKind.QUOTA, retry_at_utc=retry_at)
         if status == 404:
             code = _response_object(response).get("code")
             if code == "no_captions":
@@ -165,10 +172,21 @@ class TranscriptAPICaptionProvider:
         return payload
 
 
+def _unique_object(pairs):
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError("Duplicate JSON keys")
+        result[key] = value
+    return result
+
+
 def _response_object(response) -> dict:
     try:
-        payload = json.loads(response.content.decode("utf-8-sig"), parse_float=Decimal)
-    except (ValueError, DecimalException):
+        payload = json.loads(
+            response.content.decode("utf-8-sig"), parse_float=Decimal, object_pairs_hook=_unique_object,
+        )
+    except (ValueError, DecimalException, RecursionError):
         raise CaptionProviderError(TranscriptFailureKind.MALFORMED_RESPONSE) from None
     if not isinstance(payload, dict):
         raise CaptionProviderError(TranscriptFailureKind.MALFORMED_RESPONSE)

@@ -124,11 +124,13 @@ class AcquisitionRunTests(unittest.TestCase):
                                            status=RunTargetStatus.FAILED, failure=previous_failure)
         self.repository.finish_invocation(run_id, NOW)
 
+        primary_retry = NOW + timedelta(hours=2)
+        fallback_retry = NOW + timedelta(hours=1)
         primary = FakeProvider({
             "AhriVideo": (track("AhriVideo"),),
-            "AatroxVideo": CaptionProviderError(TranscriptFailureKind.RATE_LIMIT),
+            "AatroxVideo": CaptionProviderError(TranscriptFailureKind.RATE_LIMIT, retry_at_utc=primary_retry),
         })
-        fallback = Captions(failure=CaptionProviderError(TranscriptFailureKind.QUOTA))
+        fallback = Captions(failure=CaptionProviderError(TranscriptFailureKind.QUOTA, retry_at_utc=fallback_retry))
         service = self.service(caption_provider=primary, fallback_caption_provider=fallback)
         summary = service.resume_run(run_id)
         self.assertEqual((summary.status, summary.integrated, summary.caption_stop_reason),
@@ -141,6 +143,16 @@ class AcquisitionRunTests(unittest.TestCase):
         self.assertEqual([request.target_id for request in service.selection_capability.quality_calls], ["Ahri"])
         self.assertEqual(self.sources.load_integrated_ids(), frozenset({"AhriVideo"}))
 
+        current = NOW
+        service = self.service(
+            caption_provider=primary, fallback_caption_provider=fallback, clock=lambda: current,
+            primary_caption_retry_at_utc=summary.primary_caption_retry_at_utc,
+            fallback_caption_retry_at_utc=summary.fallback_caption_retry_at_utc,
+            fallback_caption_stop_reason=summary.caption_stop_reason,
+        )
+        self.assertEqual(service.resume_run(run_id), summary)
+        self.assertEqual(service.discovery.calls, [])
+        current = primary_retry
         primary.tracks.update({"AatroxVideo": (track("AatroxVideo"),), "AniviaVideo": (track("AniviaVideo"),)})
         resumed = service.resume_run(run_id)
         self.assertEqual((resumed.run_id, resumed.status, resumed.integrated), (run_id, RunStatus.COMPLETED, 3))

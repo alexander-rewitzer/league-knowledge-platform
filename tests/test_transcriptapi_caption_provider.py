@@ -35,6 +35,7 @@ class CaptionHTTPFixture(SyntheticHTTPAdapter):
     def send(self, request, **kwargs):
         self.prepared_requests.append(request)
         response = super().send(request, **kwargs)
+        response._content_consumed = True
         response.headers.update(self.headers)
         return response
 
@@ -103,9 +104,12 @@ class TranscriptAPICaptionProviderTests(unittest.TestCase):
             ("invalid JSON", TranscriptFailureKind.MALFORMED_RESPONSE),
             (TRANSCRIPT.encode().replace(b"First", b"\xffirst"), TranscriptFailureKind.MALFORMED_RESPONSE),
             (TRANSCRIPT.replace(VIDEO, "wrongvideo1"), TranscriptFailureKind.CONTRACT),
+            (TRANSCRIPT.replace('"video_id":', '"video_id":"wrongvideo1","video_id":'),
+             TranscriptFailureKind.MALFORMED_RESPONSE),
             (TRANSCRIPT.replace('"language":"en"', '"language":"asr-en"'), TranscriptFailureKind.CONTRACT),
             (TRANSCRIPT.replace('"language":"en"', '"language":"es"'), TranscriptFailureKind.CONTRACT),
             (TRANSCRIPT.replace(',"duration":2', ''), TranscriptFailureKind.MALFORMED_RESPONSE),
+            (TRANSCRIPT.replace('"start":1.2', '"start":98,"start":1.2'), TranscriptFailureKind.MALFORMED_RESPONSE),
             (TRANSCRIPT.replace('"duration":2', '"duration":-2'), TranscriptFailureKind.MALFORMED_RESPONSE),
             (TRANSCRIPT.replace('"duration":2', '"duration":true'), TranscriptFailureKind.MALFORMED_RESPONSE),
             (TRANSCRIPT.replace('"duration":2', '"duration":"2"'), TranscriptFailureKind.MALFORMED_RESPONSE),
@@ -159,6 +163,47 @@ class TranscriptAPICaptionProviderTests(unittest.TestCase):
         self.assertEqual(error.exception.kind, TranscriptFailureKind.QUOTA)
         self.assertEqual(error.exception.retry_at_utc, datetime(2027, 1, 3, tzinfo=timezone.utc))
         self.assertNotIn(KEY, repr(error.exception))
+
+    def test_quota_and_rate_limit_status_survive_a_broken_response_body(self):
+        from urllib3.exceptions import ProtocolError
+
+        class BrokenBody:
+            reads = 0
+            closed = False
+
+            def stream(self, *args, **kwargs):
+                self.reads += 1
+                raise ProtocolError(KEY)
+
+            def close(self):
+                self.closed = True
+
+        for status, expected, reads in (
+            (402, TranscriptFailureKind.QUOTA, 1), (429, TranscriptFailureKind.RATE_LIMIT, 0),
+        ):
+            with self.subTest(status=status):
+                raw = BrokenBody()
+
+                class BrokenBodyAdapter(CaptionHTTPFixture):
+                    def send(self, request, **kwargs):
+                        response = super().send(request, **kwargs)
+                        response._content = False
+                        response._content_consumed = False
+                        response.raw = raw
+                        return response
+
+                adapter = BrokenBodyAdapter([("GET", URL + "info?", b"", status)],
+                                            headers={"Retry-After": "Wed, 21 Oct 2037 07:28:00 GMT"})
+                with TranscriptAPICaptionProvider(KEY, http_adapter=adapter) as provider:
+                    with self.assertRaises(TranscriptAcquisitionError) as error:
+                        acquire_transcripts(shortlist(VIDEO), provider=provider)
+                self.assertEqual(error.exception.kind, expected)
+                self.assertEqual(error.exception.retry_at_utc,
+                                 datetime(2037, 10, 21, 7, 28, tzinfo=timezone.utc) if status == 429 else None)
+                self.assertNotIn(KEY, repr(error.exception))
+                self.assertEqual(raw.reads, reads)
+                self.assertTrue(raw.closed)
+                self.assertEqual(len(adapter.calls), 1)
 
     def test_environment_configuration_is_optional_and_validated(self):
         with patch.dict(os.environ, {"TRANSCRIPTAPI_API_KEY": ""}):

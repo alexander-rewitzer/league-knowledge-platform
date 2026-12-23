@@ -65,6 +65,7 @@ class AcquisitionRunService:
         fallback_caption_provider: CaptionProvider | None = None,
         primary_caption_retry_at_utc: datetime | None = None,
         fallback_caption_retry_at_utc: datetime | None = None,
+        fallback_caption_stop_reason: TargetFailureKind | None = None,
         ranking_config: RankingConfig = DEFAULT_RANKING_CONFIG,
         selection_config: SelectionConfig = DEFAULT_SELECTION_CONFIG,
         bronze_config: BronzeConfig = DEFAULT_BRONZE_CONFIG,
@@ -93,6 +94,10 @@ class AcquisitionRunService:
         for retry_at in (primary_caption_retry_at_utc, fallback_caption_retry_at_utc):
             if retry_at is not None:
                 require_utc(retry_at)
+        if (fallback_caption_stop_reason is not None
+                and fallback_caption_stop_reason is not TargetFailureKind.QUOTA
+                and fallback_caption_stop_reason is not TargetFailureKind.RATE_LIMIT):
+            raise RunConfigurationError("Invalid fallback caption stop reason")
         # Never initialize or write run tables into the integrated-source file.
         source_path = getattr(catalog_reader, "path", None)
         if source_path is not None and Path(source_path).expanduser().resolve() == repository.path:
@@ -104,7 +109,7 @@ class AcquisitionRunService:
         self.fallback_caption_provider = fallback_caption_provider
         self._primary_caption_retry_at_utc = primary_caption_retry_at_utc
         self._fallback_caption_retry_at_utc = fallback_caption_retry_at_utc
-        self._fallback_stop_kind = TargetFailureKind.RATE_LIMIT
+        self._fallback_stop_kind = fallback_caption_stop_reason or TargetFailureKind.RATE_LIMIT
         self.selection_capability = selection_capability
         self.ranking_config = ranking_config
         self.selection_config = selection_config
