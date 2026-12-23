@@ -627,18 +627,26 @@ The run database copies Champion ID, Riot key, name and order together with cata
 Use a separate local file for run state. Construction is inert; `initialize_run_repository()` explicitly creates or validates run schema version 2. Existing v1 databases require the explicit backed-up migration described below. The integrated-source catalog must already be initialized separately as shown above. The following example performs **live acquisition**, including provider calls for the run targets, and requires the optional caption/selection dependencies and runtime credentials:
 
 ```python
+from contextlib import nullcontext
 from pathlib import Path
 from league_knowledge_platform import (
     AcquisitionRunService, DeepSeekSelectionAdapter, SQLiteSourceCatalog,
-    YouTubeCaptionProvider, YouTubeDiscovery, initialize_run_repository,
+    TranscriptAPICaptionProvider, YouTubeCaptionProvider, YouTubeDiscovery,
+    initialize_run_repository,
 )
 
 state = initialize_run_repository(Path(".state/acquisition-runs.sqlite3"))
 sources = SQLiteSourceCatalog(Path(".state/knowledge_platform.sqlite3"))
-with YouTubeCaptionProvider() as captions, DeepSeekSelectionAdapter() as selection:
+fallback = TranscriptAPICaptionProvider.from_environment()
+with (
+    YouTubeCaptionProvider() as captions,
+    DeepSeekSelectionAdapter() as selection,
+    (fallback or nullcontext()) as alternate,
+):
     service = AcquisitionRunService(
         state, discovery=YouTubeDiscovery(), catalog_reader=sources,
-        caption_provider=captions, selection_capability=selection,
+        caption_provider=captions, fallback_caption_provider=alternate,
+        selection_capability=selection,
     )
     summary = service.start_new_run()  # Explicitly create and process a new run.
     # Alternatively: summary = service.resume_run("an-existing-run-id")
@@ -646,6 +654,10 @@ with YouTubeCaptionProvider() as captions, DeepSeekSelectionAdapter() as selecti
 ```
 
 Run IDs remain in `acquisition_runs` after interruption and can be inspected before explicitly choosing one to resume. `get_run()`, `list_targets()` and `summary()` read persisted snapshots. `service.inspect_run(run_id)` additionally recovers interrupted state under the execution guard, without provider calls or another target attempt.
+
+Set `TRANSCRIPTAPI_API_KEY` to opt in to [TranscriptAPI](https://transcriptapi.com/docs/api/) for eligible sources. The caller is responsible for permission to retrieve, store and process the source material. A primary caption HTTP 429 switches the rest of that invocation to TranscriptAPI. The interrupted candidate starts on the alternate provider and earlier shortlist outcomes retain their original caption provenance. TranscriptAPI uses existing timed English tracks with manual captions first. Its API resolves regional aliases to one addressable track per language and kind.
+
+An alternate-provider credit stop (HTTP 402) or rate limit (HTTP 429) restores the interrupted target's prior attempt count and returns a resumable summary. The summary reports `caption_stop_reason` and both providers' known retry times in `primary_caption_retry_at_utc` and `fallback_caption_retry_at_utc`. Keep the same service for an explicit resume or pass known times to those constructor parameters after restarting. Provider state is kept in memory. When no retry time is supplied, resume after the provider's limit has cleared or credits are available.
 
 Target states are `PENDING`, `RUNNING`, `SELECTED`, `INTEGRATED`, `NO_SELECTION` and `FAILED`. A short committed transition to `RUNNING` consumes one target attempt before active work begins. Normal discovery through Bronze and registration uses one attempt total. Registration-only recovery on a later resume consumes another attempt from the same central maximum of three; component retries do not increment it. `SELECTED` is intermediate. `INTEGRATED` and `NO_SELECTION` are terminal. Each invocation makes one pass, continuing to later Champions after target-local failure. Unexpected target-local errors become sanitized failure codes; unsafe run/catalog storage failures abort explicitly.
 
