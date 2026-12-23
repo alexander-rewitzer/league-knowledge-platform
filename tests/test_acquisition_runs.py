@@ -9,13 +9,15 @@ import unittest
 from unittest.mock import patch
 
 from league_knowledge_platform import (
-    BronzeConfig, AcquisitionRunService, CaptionProviderError, DiscoveryError, DiscoveryFailureKind,
+    BronzeConfig, AcquisitionRunService, CandidateVideo, CaptionProviderError, DiscoveryError, DiscoveryFailureKind,
     DiscoveryPage, RunBusyError, RunConfigurationError, RunNotFoundError, RunStage,
     RunStateError, RunStatus, RunTargetStatus, SelectionConfig, SourceCatalogError,
-    SQLiteSourceCatalog, TargetFailureKind, TranscriptFailureKind,
-    initialize_run_repository, initialize_source_catalog,
+    SQLiteSourceCatalog, TargetFailure, TargetFailureKind, TranscriptFailureKind,
+    initialize_run_repository, initialize_source_catalog, load_catalog,
 )
+from league_knowledge_platform.source_selection import select_source
 from run_fixtures import CHAMPIONS, NOW, Captions, Discovery, Selection, write_catalog
+from test_transcripts import FakeProvider, track
 
 
 class AcquisitionRunTests(unittest.TestCase):
@@ -48,6 +50,173 @@ class AcquisitionRunTests(unittest.TestCase):
         self.assertEqual(resumed, first)
         self.assertEqual(len(service.discovery.calls), 6)
         self.assertEqual(len(self.sources.load_integrated_ids()), 3)
+
+    def test_caption_switch_during_list_or_fetch_reuses_completed_transcripts_in_order(self):
+        ids = ("AhriFirst", "AhriSecond", "AhriThird")
+        for phase in ("list", "fetch"):
+            with self.subTest(phase=phase):
+                video_ids = tuple(video_id + phase for video_id in ids)
+                tracks = [track(video_id) for video_id in video_ids]
+                rate_limit = CaptionProviderError(TranscriptFailureKind.RATE_LIMIT)
+                primary = FakeProvider(
+                    {video_ids[0]: (tracks[0],),
+                     video_ids[1]: rate_limit if phase == "list" else (tracks[1],)},
+                    {tracks[1].provider_key: rate_limit},
+                )
+                fallback = Captions()
+                discovery = Discovery({"Ahri": [DiscoveryPage("Ahri", tuple(
+                    CandidateVideo("Ahri", video_id, "Guide", "Fixture", None, None, 600)
+                    for video_id in video_ids
+                ), None, True)]})
+                service = self.service(discovery=discovery, caption_provider=primary,
+                                       fallback_caption_provider=fallback)
+                with patch("league_knowledge_platform.acquisition_runs.select_source", wraps=select_source) as selector:
+                    summary = service.start_new_run(self.path)
+                self.assertEqual(summary.status, RunStatus.COMPLETED)
+                self.assertIsNone(summary.caption_stop_reason)
+                self.assertEqual([call for call in primary.calls if call[0] == "list"], [
+                    ("list", video_ids[0]), ("list", video_ids[1]),
+                ])
+                # Earlier targets integrated during the first subtest deduplicate in the next run.
+                later = ["AatroxVideo", "AniviaVideo"] if phase == "list" else []
+                self.assertEqual(fallback.calls, [*video_ids[1:], *later])
+                self.assertEqual([target.id for target, _ in discovery.calls], ["Ahri", "Aatrox", "Anivia"])
+                acquired = selector.call_args_list[0].args[1].transcripts
+                self.assertEqual([item.track.video_id for item in acquired], list(video_ids))
+                self.assertEqual([item.shortlist_position for item in acquired], [0, 1, 2])
+                self.assertIs(acquired[0].track, tracks[0])
+                self.assertEqual([item.track.provider_name for item in acquired],
+                                 ["fake-caption-provider", "fake", "fake"])
+                self.assertTrue(self.sources.is_integrated(video_ids[0]))
+
+    def test_only_primary_caption_rate_limit_enables_fallback(self):
+        for failure, expected in (
+            (None, None),
+            (TranscriptFailureKind.BLOCKED, TargetFailureKind.BLOCKED),
+            (TranscriptFailureKind.AUTHORIZATION, TargetFailureKind.AUTHORIZATION),
+            (TranscriptFailureKind.SERVICE, TargetFailureKind.SERVICE),
+            (TranscriptFailureKind.RATE_LIMIT, TargetFailureKind.RATE_LIMIT),
+        ):
+            with self.subTest(failure=failure):
+                # The last case has no fallback configured and retains the old target failure.
+                fallback = None if failure is TranscriptFailureKind.RATE_LIMIT else Captions()
+                primary = Captions(
+                    unavailable=("AhriVideo", "AatroxVideo", "AniviaVideo"),
+                    failure=CaptionProviderError(failure) if failure is not None else None,
+                )
+                summary = self.service(caption_provider=primary, fallback_caption_provider=fallback).start_new_run(self.path)
+                self.assertIsNone(summary.caption_stop_reason)
+                self.assertEqual(len(primary.calls), 3)
+                if fallback is not None:
+                    self.assertEqual(fallback.calls, [])
+                for target in self.repository.list_targets(summary.run_id):
+                    self.assertEqual(target.attempt_count, 1)
+                    self.assertEqual(target.failure.kind if target.failure else None, expected)
+
+    def test_fallback_credit_pause_restores_third_attempt_and_committed_sources(self):
+        run_id = "credit-stop"
+        self.repository.create_run(run_id, load_catalog(self.path), NOW)
+        self.repository.activate_run(run_id, NOW)
+        previous_failure = TargetFailure(RunStage.DISCOVERY, TargetFailureKind.TIMEOUT)
+        for attempt in (1, 2):
+            self.repository.begin_attempt(run_id, "Aatrox", NOW)
+            self.repository.finish_attempt(run_id, "Aatrox", attempt, NOW,
+                                           status=RunTargetStatus.FAILED, failure=previous_failure)
+        self.repository.finish_invocation(run_id, NOW)
+
+        primary_retry = NOW + timedelta(hours=2)
+        fallback_retry = NOW + timedelta(hours=1)
+        primary = FakeProvider({
+            "AhriVideo": (track("AhriVideo"),),
+            "AatroxVideo": CaptionProviderError(TranscriptFailureKind.RATE_LIMIT, retry_at_utc=primary_retry),
+        })
+        fallback = Captions(failure=CaptionProviderError(TranscriptFailureKind.QUOTA, retry_at_utc=fallback_retry))
+        service = self.service(caption_provider=primary, fallback_caption_provider=fallback)
+        summary = service.resume_run(run_id)
+        self.assertEqual((summary.status, summary.integrated, summary.caption_stop_reason),
+                         (RunStatus.RESUMABLE, 1, TargetFailureKind.QUOTA))
+        ahri, aatrox, anivia = self.repository.list_targets(run_id)
+        self.assertEqual(aatrox.attempt_count, 2)
+        self.assertEqual((aatrox.status, aatrox.failure), (RunTargetStatus.FAILED, previous_failure))
+        self.assertEqual((anivia.status, anivia.attempt_count), (RunTargetStatus.PENDING, 0))
+        self.assertEqual([target.id for target, _ in service.discovery.calls], ["Ahri", "Aatrox"])
+        self.assertEqual([request.target_id for request in service.selection_capability.quality_calls], ["Ahri"])
+        self.assertEqual(self.sources.load_integrated_ids(), frozenset({"AhriVideo"}))
+
+        current = NOW
+        service = self.service(
+            caption_provider=primary, fallback_caption_provider=fallback, clock=lambda: current,
+            primary_caption_retry_at_utc=summary.primary_caption_retry_at_utc,
+            fallback_caption_retry_at_utc=summary.fallback_caption_retry_at_utc,
+            fallback_caption_stop_reason=summary.caption_stop_reason,
+        )
+        self.assertEqual(service.resume_run(run_id), summary)
+        self.assertEqual(service.discovery.calls, [])
+        current = primary_retry
+        primary.tracks.update({"AatroxVideo": (track("AatroxVideo"),), "AniviaVideo": (track("AniviaVideo"),)})
+        resumed = service.resume_run(run_id)
+        self.assertEqual((resumed.run_id, resumed.status, resumed.integrated), (run_id, RunStatus.COMPLETED, 3))
+        self.assertEqual(self.repository.list_targets(run_id)[0], ahri)
+        self.assertEqual(self.repository.list_targets(run_id)[1].attempt_count, 3)
+        self.assertEqual(fallback.calls, ["AatroxVideo"])
+
+    def test_retry_after_prevents_caption_retries_until_the_provider_is_available(self):
+        current = NOW
+        primary_retry = NOW + timedelta(hours=2)
+        fallback_retry = NOW + timedelta(hours=1)
+        primary = Captions(failure=CaptionProviderError(
+            TranscriptFailureKind.RATE_LIMIT, retry_at_utc=primary_retry,
+        ))
+        fallback = Captions(failure=CaptionProviderError(
+            TranscriptFailureKind.RATE_LIMIT, retry_at_utc=fallback_retry,
+        ))
+        service = self.service(caption_provider=primary, fallback_caption_provider=fallback, clock=lambda: current)
+        first = service.start_new_run(self.path)
+        self.assertEqual((first.status, first.caption_stop_reason), (RunStatus.RESUMABLE, TargetFailureKind.RATE_LIMIT))
+        self.assertEqual((first.primary_caption_retry_at_utc, first.fallback_caption_retry_at_utc),
+                         (primary_retry, fallback_retry))
+        self.assertEqual([t.attempt_count for t in self.repository.list_targets(first.run_id)], [0, 0, 0])
+        blocked = service.resume_run(first.run_id)
+        self.assertEqual(blocked, first)
+        self.assertEqual(len(service.discovery.calls), 1)
+        self.assertEqual((primary.calls, fallback.calls), (["AhriVideo"], ["AhriVideo"]))
+        # A caller in a fresh process can carry known deadlines without changing SQLite.
+        service = self.service(
+            caption_provider=primary, fallback_caption_provider=fallback, clock=lambda: current,
+            primary_caption_retry_at_utc=first.primary_caption_retry_at_utc,
+            fallback_caption_retry_at_utc=first.fallback_caption_retry_at_utc,
+        )
+        current = fallback_retry
+        fallback.failure = None
+        self.assertEqual(service.resume_run(first.run_id).integrated, 3)
+        self.assertEqual(primary.calls, ["AhriVideo"])
+        self.assertEqual(fallback.calls, ["AhriVideo", "AhriVideo", "AatroxVideo", "AniviaVideo"])
+        # A later invocation is primary-first again once its deadline has passed.
+        primary.failure = None
+        current = primary_retry
+        service.discovery.scripts["Ahri"] = [DiscoveryPage("Ahri", (
+            CandidateVideo("Ahri", "OtherVideo", "Guide", "Fixture", None, None, 600),
+        ), None, True)]
+        self.assertEqual(service.start_new_run(self.path).integrated, 1)
+        self.assertEqual(primary.calls, ["AhriVideo", "OtherVideo"])
+
+    def test_primary_only_resume_honors_a_caller_supplied_cooldown(self):
+        run_id = "primary-cooldown"
+        self.repository.create_run(run_id, load_catalog(self.path), NOW)
+        current = NOW
+        deadline = NOW + timedelta(hours=1)
+        service = self.service(clock=lambda: current, primary_caption_retry_at_utc=deadline)
+
+        paused = service.resume_run(run_id)
+        self.assertEqual((paused.status, paused.caption_stop_reason),
+                         (RunStatus.RESUMABLE, TargetFailureKind.RATE_LIMIT))
+        self.assertEqual(paused.primary_caption_retry_at_utc, deadline)
+        self.assertEqual(service.discovery.calls, [])
+        self.assertEqual(service.caption_provider.calls, [])
+        self.assertEqual([t.attempt_count for t in self.repository.list_targets(run_id)], [0, 0, 0])
+
+        current = deadline
+        self.assertEqual(service.resume_run(run_id).integrated, 3)
 
     def test_completed_noop_resumes_preserve_original_finalization(self):
         current = NOW

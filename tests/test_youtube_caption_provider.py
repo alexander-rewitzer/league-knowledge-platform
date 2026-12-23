@@ -1,5 +1,6 @@
 """Real public SDK exercised exclusively through synthetic HTTP responses."""
 
+from datetime import datetime, timezone
 from decimal import Decimal
 import unittest
 from unittest.mock import patch
@@ -144,6 +145,29 @@ class YouTubeCaptionProviderTests(unittest.TestCase):
                 self.assertEqual(failure.exception.kind, kind)
                 self.assertTrue(adapter.closed)
                 self.assertNotIn("private=value", str(failure.exception))
+
+    def test_http_rate_limit_during_listing_and_fetch_preserves_retry_after(self):
+        class RateLimitFixture(SyntheticHTTPAdapter):
+            def send(self, request, **kwargs):
+                response = super().send(request, **kwargs)
+                if response.status_code == 429:
+                    response.headers["Retry-After"] = "Wed, 21 Oct 2037 07:28:00 GMT"
+                return response
+
+        for phase, script in (
+            ("list", [("GET", "/watch?v=", "rate limited", 429)]),
+            ("fetch", [*listing_script((("manual", "en", False),)),
+                       ("GET", "fixture=manual", "rate limited", 429)]),
+        ):
+            with self.subTest(phase=phase):
+                adapter = RateLimitFixture(script)
+                with YouTubeCaptionProvider(http_adapter=adapter) as provider:
+                    with self.assertRaises(TranscriptAcquisitionError) as error:
+                        acquire_transcripts(shortlist(VIDEO), provider=provider)
+                self.assertEqual(error.exception.kind, TranscriptFailureKind.RATE_LIMIT)
+                self.assertEqual(error.exception.phase, phase)
+                self.assertEqual(error.exception.retry_at_utc, datetime(2037, 10, 21, 7, 28, tzinfo=timezone.utc))
+                self.assertFalse(adapter.script)
 
     def test_public_sdk_errors_are_not_caught_as_general_unavailability(self):
         errors = (

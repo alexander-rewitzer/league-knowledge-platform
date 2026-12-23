@@ -219,3 +219,6 @@ class RunSummary:
     failed: int
     retryable_targets: int
     integrated: int = 0
+    caption_stop_reason: TargetFailureKind | None = None
+    primary_caption_retry_at_utc: datetime | None = None
+    fallback_caption_retry_at_utc: datetime | None = None

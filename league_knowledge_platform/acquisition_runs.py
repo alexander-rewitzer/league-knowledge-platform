@@ -1,5 +1,6 @@
 """Sequential run orchestration over existing discovery-to-selection components."""
 
+from dataclasses import replace
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable, Protocol
@@ -23,7 +24,10 @@ from .source_selection import (
     DEFAULT_SELECTION_CONFIG, SelectionConfig, SourceSelectionCapability, select_source,
 )
 from .targets import DEFAULT_CATALOG, load_catalog
-from .transcripts import CaptionProvider, TranscriptAcquisitionError, acquire_transcripts
+from .transcripts import (
+    CaptionProvider, TranscriptAcquisitionError, TranscriptFailureKind, _acquire_transcripts,
+    acquire_transcripts,
+)
 from .unseen import (
     CollectionFailureKind, IntegratedSourceReader, PageDiscovery, UnseenCollectionError,
     collect_unseen_candidates,
@@ -42,6 +46,11 @@ class RunSourceCatalog(IntegratedSourceReader, IntegratedSourceCatalog, Protocol
     """One catalog supplies read-only collection snapshots and post-Bronze registration."""
 
 
+class _CaptionPause(Exception):
+    def __init__(self, kind: TargetFailureKind):
+        self.kind = kind
+
+
 class AcquisitionRunService:
     """Sequential acquisition through Bronze, with explicit bounded resume/reconciliation.
 
@@ -53,6 +62,10 @@ class AcquisitionRunService:
         self, repository: SQLiteRunRepository, *, discovery: PageDiscovery,
         catalog_reader: RunSourceCatalog, caption_provider: CaptionProvider,
         selection_capability: SourceSelectionCapability,
+        fallback_caption_provider: CaptionProvider | None = None,
+        primary_caption_retry_at_utc: datetime | None = None,
+        fallback_caption_retry_at_utc: datetime | None = None,
+        fallback_caption_stop_reason: TargetFailureKind | None = None,
         ranking_config: RankingConfig = DEFAULT_RANKING_CONFIG,
         selection_config: SelectionConfig = DEFAULT_SELECTION_CONFIG,
         bronze_config: BronzeConfig = DEFAULT_BRONZE_CONFIG,
@@ -72,6 +85,19 @@ class AcquisitionRunService:
         ):
             if any(not callable(getattr(value, name, None)) for name in methods):
                 raise RunConfigurationError("Missing acquisition component capability")
+        if fallback_caption_provider is not None and (
+            fallback_caption_provider is caption_provider
+            or any(not callable(getattr(fallback_caption_provider, name, None))
+                   for name in ("list_tracks", "fetch_track"))
+        ):
+            raise RunConfigurationError("Fallback requires a separate caption provider")
+        for retry_at in (primary_caption_retry_at_utc, fallback_caption_retry_at_utc):
+            if retry_at is not None:
+                require_utc(retry_at)
+        if (fallback_caption_stop_reason is not None
+                and fallback_caption_stop_reason is not TargetFailureKind.QUOTA
+                and fallback_caption_stop_reason is not TargetFailureKind.RATE_LIMIT):
+            raise RunConfigurationError("Invalid fallback caption stop reason")
         # Never initialize or write run tables into the integrated-source file.
         source_path = getattr(catalog_reader, "path", None)
         if source_path is not None and Path(source_path).expanduser().resolve() == repository.path:
@@ -80,6 +106,10 @@ class AcquisitionRunService:
         self.discovery = discovery
         self.catalog_reader = catalog_reader
         self.caption_provider = caption_provider
+        self.fallback_caption_provider = fallback_caption_provider
+        self._primary_caption_retry_at_utc = primary_caption_retry_at_utc
+        self._fallback_caption_retry_at_utc = fallback_caption_retry_at_utc
+        self._fallback_stop_kind = fallback_caption_stop_reason or TargetFailureKind.RATE_LIMIT
         self.selection_capability = selection_capability
         self.ranking_config = ranking_config
         self.selection_config = selection_config
@@ -114,6 +144,7 @@ class AcquisitionRunService:
 
     def _drive(self, run_id):
         self.repository.activate_run(run_id, self._now())
+        acquire_captions = self._caption_acquisition()
         # A single fixed pass: failures are retried only by a later explicit resume.
         for target in self.repository.list_targets(run_id):
             # Check selected identity even on exhausted FAILED work: registration may
@@ -125,8 +156,25 @@ class AcquisitionRunService:
                               if t.target.id == target.target.id)
             if target.terminal:
                 continue
-            attempt = self.repository.begin_attempt(run_id, target.target.id, self._now())
-            outcome = self._process_target(attempt.target, attempt.attempt_started_at_utc)
+            now = self._now()
+            if self._primary_caption_retry_at_utc is not None and now < self._primary_caption_retry_at_utc:
+                stop_kind = None
+                if self.fallback_caption_provider is None:
+                    stop_kind = TargetFailureKind.RATE_LIMIT
+                elif (self._fallback_caption_retry_at_utc is not None
+                      and now < self._fallback_caption_retry_at_utc):
+                    stop_kind = self._fallback_stop_kind
+                if stop_kind is not None:
+                    summary = self.repository.finish_invocation(run_id, now)
+                    return self._with_caption_status(summary, stop_reason=stop_kind)
+            attempt = self.repository.begin_attempt(run_id, target.target.id, now)
+            try:
+                outcome = self._process_target(
+                    attempt.target, attempt.attempt_started_at_utc, acquire_captions=acquire_captions,
+                )
+            except _CaptionPause as pause:
+                summary = self.repository._pause_caption_attempt(target, attempt, self._now())
+                return self._with_caption_status(summary, stop_reason=pause.kind)
             # Storage is deliberately outside the component-exception boundary.
             fields = {}
             if isinstance(outcome, SelectedSource):
@@ -147,7 +195,51 @@ class AcquisitionRunService:
                     outcome, catalog=self.catalog_reader, config=self.bronze_config, context=context,
                 ))
             del outcome
-        return self.repository.finish_invocation(run_id, self._now())
+        return self._with_caption_status(self.repository.finish_invocation(run_id, self._now()))
+
+    def _with_caption_status(self, summary, *, stop_reason=None):
+        return replace(
+            summary, caption_stop_reason=stop_reason,
+            primary_caption_retry_at_utc=self._primary_caption_retry_at_utc,
+            fallback_caption_retry_at_utc=self._fallback_caption_retry_at_utc,
+        )
+
+    def _caption_acquisition(self):
+        primary, fallback = self.caption_provider, self.fallback_caption_provider
+        active = primary
+
+        def use_fallback():
+            nonlocal active
+            active = fallback
+            if (self._fallback_caption_retry_at_utc is not None
+                    and self._now() < self._fallback_caption_retry_at_utc):
+                raise _CaptionPause(self._fallback_stop_kind)
+            return fallback
+
+        def switch(failure):
+            self._primary_caption_retry_at_utc = failure.retry_at_utc
+            return use_fallback()
+
+        def acquire(shortlist):
+            if fallback is None or not shortlist.candidates:
+                return acquire_transcripts(shortlist, provider=active)
+            if (active is primary and self._primary_caption_retry_at_utc is not None
+                    and self._now() < self._primary_caption_retry_at_utc):
+                use_fallback()
+            try:
+                return _acquire_transcripts(
+                    shortlist, provider=active, on_rate_limit=switch if active is primary else None,
+                )
+            except TranscriptAcquisitionError as error:
+                if active is fallback and error.kind in (
+                    TranscriptFailureKind.QUOTA, TranscriptFailureKind.RATE_LIMIT,
+                ):
+                    self._fallback_caption_retry_at_utc = error.retry_at_utc
+                    self._fallback_stop_kind = TargetFailureKind(error.kind.value.upper())
+                    raise _CaptionPause(self._fallback_stop_kind) from None
+                raise
+
+        return acquire
 
     def _fail_integration(self, target, stage, kind):
         return self.repository.fail_integration(
@@ -218,7 +310,7 @@ class AcquisitionRunService:
             self._fail_integration(target, RunStage.ORCHESTRATION, TargetFailureKind.INTERRUPTED)
         return False
 
-    def _process_target(self, target, reference_time):
+    def _process_target(self, target, reference_time, *, acquire_captions=None):
         stage = RunStage.COLLECTION
         try:
             candidates = collect_unseen_candidates(
@@ -228,7 +320,8 @@ class AcquisitionRunService:
             shortlist = rank_candidates(candidates, reference_time=reference_time,
                                         config=self.ranking_config)
             stage = RunStage.TRANSCRIPTS
-            transcripts = acquire_transcripts(shortlist, provider=self.caption_provider)
+            transcripts = (acquire_transcripts(shortlist, provider=self.caption_provider)
+                           if acquire_captions is None else acquire_captions(shortlist))
             stage = RunStage.QUALITY
             outcome = select_source(target, transcripts, capability=self.selection_capability,
                                     config=self.selection_config)
@@ -248,7 +341,7 @@ class AcquisitionRunService:
             return TargetFailure(RunStage.COLLECTION, TargetFailureKind.CONTRACT)
         except TranscriptAcquisitionError as error:
             return TargetFailure(RunStage.TRANSCRIPTS, TargetFailureKind(error.kind.value.upper()))
-        except (RunStateError, MemoryError):
+        except (_CaptionPause, RunStateError, MemoryError):
             raise
         except Exception:
             # Persist no exception text, request, response, transcript, or credentials.

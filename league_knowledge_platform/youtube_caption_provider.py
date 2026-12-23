@@ -13,7 +13,7 @@ from .models import _require_video_id
 from .transcript_models import (
     CaptionKind, CaptionSegment, CaptionTrack, ProviderTranscript, TranscriptUnavailableReason,
 )
-from .transcripts import CaptionProviderError, CaptionUnavailable, TranscriptFailureKind
+from .transcripts import CaptionProviderError, CaptionUnavailable, TranscriptFailureKind, _retry_after_at
 
 
 @dataclass(frozen=True, slots=True)
@@ -84,6 +84,7 @@ class YouTubeCaptionProvider:
         self._fetching = False
         self._guarded = None
         self._last_status = None
+        self._retry_at_utc = None
         self._closed = False
 
     def __enter__(self):
@@ -136,6 +137,9 @@ class YouTubeCaptionProvider:
 
     def _observe_response(self, response, **_):
         self._last_status = response.status_code
+        self._retry_at_utc = (
+            _retry_after_at(response.headers.get("Retry-After")) if response.status_code == 429 else None
+        )
         if self._fetching and 200 <= response.status_code < 300:
             if response.status_code != 200:
                 raise CaptionProviderError(TranscriptFailureKind.MALFORMED_RESPONSE)
@@ -145,6 +149,10 @@ class YouTubeCaptionProvider:
     def _raise_mapped(self, error: Exception) -> None:
         if isinstance(error, (CaptionProviderError, CaptionUnavailable)):
             raise error from None
+        if self._last_status == 429:
+            raise CaptionProviderError(
+                TranscriptFailureKind.RATE_LIMIT, retry_at_utc=self._retry_at_utc,
+            ) from None
         sdk, requests = self._sdk, self._requests
         if isinstance(error, sdk.TranscriptsDisabled):
             raise CaptionUnavailable(TranscriptUnavailableReason.CAPTIONS_DISABLED) from None
@@ -153,8 +161,7 @@ class YouTubeCaptionProvider:
         if isinstance(error, requests.exceptions.Timeout):
             kind = TranscriptFailureKind.TIMEOUT
         elif isinstance(error, (sdk.RequestBlocked, sdk.IpBlocked)):
-            kind = (TranscriptFailureKind.RATE_LIMIT if self._last_status == 429
-                    else TranscriptFailureKind.BLOCKED)
+            kind = TranscriptFailureKind.BLOCKED
         elif self._last_status == 401 or isinstance(error, sdk.CookieError):
             kind = TranscriptFailureKind.AUTHENTICATION
         elif self._last_status == 403 or isinstance(error, (sdk.AgeRestricted, sdk.PoTokenRequired)):
@@ -178,6 +185,7 @@ class YouTubeCaptionProvider:
         self._handles.clear()
         self._generation += 1
         self._last_status = None
+        self._retry_at_utc = None
         try:
             tracks = []
             for index, original in enumerate(self._api.list(video_id)):
@@ -202,6 +210,7 @@ class YouTubeCaptionProvider:
             raise CaptionProviderError(TranscriptFailureKind.CONTRACT)
         self._guarded = None
         self._last_status = None
+        self._retry_at_utc = None
         self._fetching = True
         try:
             fetched = stored[1].fetch(preserve_formatting=True)

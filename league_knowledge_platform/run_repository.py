@@ -408,7 +408,7 @@ class SQLiteRunRepository:
                 raise RunStateError("Recover interrupted targets before activating a run")
             self._settle(connection, run, targets, now, closing=False)
 
-    def _write_target(self, connection, run, targets, original, updated, now):
+    def _write_target(self, connection, run, targets, original, updated, now, *, closing=False):
         # Validate before SQL; compare state/count/identity so stale results cannot win.
         updated.__post_init__()
         changed = connection.execute(
@@ -431,7 +431,7 @@ class SQLiteRunRepository:
         if changed != 1:
             raise RunStateError("Transition did not update exactly one target")
         current = tuple(updated if t.target.id == original.target.id else t for t in targets)
-        self._settle(connection, run, current, now, closing=False,
+        self._settle(connection, run, current, now, closing=closing,
                      material_outcome_changed=_target_outcome(original) != _target_outcome(updated))
         return updated
 
@@ -460,6 +460,23 @@ class SQLiteRunRepository:
                               selection_method=target.selection_method if registration_only else None,
                               selected_at_utc=target.selected_at_utc if registration_only else None)
             return self._write_target(connection, run, targets, target, updated, now)
+
+    def _pause_caption_attempt(self, previous: RunTarget, claimed: RunTarget, now: datetime) -> RunSummary:
+        """Restore the just-claimed, unused attempt and close the invocation atomically."""
+        require_utc(now)
+        with self._transaction(write=True) as connection:
+            run, targets = self._load(connection, claimed.run_id)
+            current = next((t for t in targets if t.target.id == claimed.target.id), None)
+            if (current != claimed or run.status is not RunStatus.ACTIVE
+                    or claimed.status is not RunTargetStatus.RUNNING or claimed.selected_video_id is not None
+                    or previous.run_id != claimed.run_id or previous.target != claimed.target
+                    or previous.ordinal != claimed.ordinal
+                    or previous.status not in (RunTargetStatus.PENDING, RunTargetStatus.FAILED)
+                    or previous.attempt_count + 1 != claimed.attempt_count):
+                raise RunStateError("Caption pause does not match the current acquisition attempt")
+            restored = replace(previous, updated_at_utc=now)
+            self._write_target(connection, run, targets, current, restored, now, closing=True)
+            return _summary(*self._load(connection, claimed.run_id))
 
     def finish_attempt(
         self, run_id: str, champion_id: str, attempt_count: int, now: datetime, *,

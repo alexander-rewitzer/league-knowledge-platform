@@ -151,6 +151,7 @@ from .transcripts import (
 from .youtube_caption_provider import (
     DEFAULT_TRANSCRIPT_CONFIG, TranscriptConfig, YouTubeCaptionProvider,
 )
+from .transcriptapi_caption_provider import TranscriptAPICaptionProvider
 from .unseen import (
     CollectionFailureKind,
     IntegratedSourceReader,
@@ -319,6 +320,7 @@ __all__ = [
     "SourceSelectionOutcome", "select_source",
     "CaptionKind",
     "CaptionProvider",
+    "TranscriptAPICaptionProvider",
     "CaptionProviderError",
     "CaptionSegment",
     "CaptionTrack",
