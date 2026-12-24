@@ -620,6 +620,8 @@ New successes retain the exact source reference, integration identity, base and 
 
 ## Resumable acquisition runs
 
+For regular corpus preparation, run `python scripts/prepare_corpus.py --embedding-model MODEL_DIRECTORY --embedding-profile PROFILE_JSON`. Repeat `--bronze-input DIRECTORY` to admit additional Bronze roots, and use `--watch` to process newly published files while acquisition runs independently. The command keeps one canonical Bronze copy per video for evidence resolution. It uses shared Silver, Gold and Retrieval Index paths from the checkout defaults and holds one local preparation guard while writing. Existing Gold integrations are replayed before further semantic work. An error stops the worker with its durable checkpoints available for a later invocation.
+
 `AcquisitionRunService` composes the existing components sequentially. `start_new_run()` creates a fresh UUID and persists every target from the current validated catalog. `resume_run(run_id)` requires an existing ID and uses only that run's original target data. It never guesses the latest run or loads a newer catalog to change an existing run.
 
 The run database copies Champion ID, Riot key, name and order together with catalog schema/roster versions, generation time, source provenance and a canonical snapshot hash. Additions, removals and metadata changes affect subsequent new runs only. Resume remains possible without the original catalog file. `load_catalog()` exposes the complete immutable catalog; `load_targets()` retains its existing tuple API and validation behavior.

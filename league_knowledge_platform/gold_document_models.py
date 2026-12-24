@@ -173,7 +173,7 @@ class GoldSnapshot:
 
 @dataclass(frozen=True, slots=True)
 class GoldConfig:
-    root: Path = Path(defaults.GOLD_ROOT)
+    root: Path = defaults.PROJECT_ROOT / defaults.GOLD_ROOT
 
     def __post_init__(self):
         object.__setattr__(self, "root", Path(self.root).absolute())
