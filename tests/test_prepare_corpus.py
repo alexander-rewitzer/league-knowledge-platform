@@ -38,9 +38,9 @@ class PrepareCorpusTests(unittest.TestCase):
                 path.write_text(json.dumps(artifact), encoding="utf-8")
             gathered = _inputs((first, second), canonical)
             self.assertEqual(tuple(gathered), ("A", "B"))
-            for video, (path, artifact) in gathered.items():
-                _admit(video, path, artifact, canonical)
-                _admit(video, path, artifact, canonical)
+            for video, (path, artifact, witness) in gathered.items():
+                _admit(video, path, artifact, witness, canonical)
+                _admit(video, path, artifact, witness, canonical)
                 self.assertEqual(canonical_bronze_path(video, canonical).read_bytes(), path.read_bytes())
             duplicate = canonical_bronze_path("A", BronzeConfig(second))
             artifact = json.loads(duplicate.read_bytes())
@@ -48,6 +48,37 @@ class PrepareCorpusTests(unittest.TestCase):
             duplicate.write_text(json.dumps(artifact), encoding="utf-8")
             with self.assertRaises(BronzeIntegrityError):
                 _inputs((first, second), canonical)
+
+    def test_conflicting_track_published_after_scan_is_rejected(self):
+        for race in ("before_admission", "during_publication"):
+            with self.subTest(race=race), TemporaryDirectory() as directory:
+                root = Path(directory).resolve()
+                video = "A"
+                first, second = root / "first", root / "second"
+                canonical = BronzeConfig(root / "canonical")
+                artifact = construct_bronze_artifact(selected_source(video), created_at_utc=NOW)
+                for input_root, track in ((first, None), (second, "known-track")):
+                    path = canonical_bronze_path(video, BronzeConfig(input_root))
+                    path.parent.mkdir(parents=True)
+                    artifact["transcript"]["source_track_id"] = track
+                    path.write_text(json.dumps(artifact), encoding="utf-8")
+                batch = _inputs((first, second), canonical)
+                artifact["transcript"]["source_track_id"] = "conflicting-track"
+                competing = json.dumps(artifact).encode()
+                final = canonical_bronze_path(video, canonical)
+
+                def publish_competing(_temporary, path):
+                    path.write_bytes(competing)
+                    raise FileExistsError
+
+                if race == "before_admission":
+                    final.parent.mkdir(parents=True)
+                    final.write_bytes(competing)
+                with patch.object(prepare_corpus, "publish", side_effect=publish_competing) as publisher:
+                    with self.assertRaises(BronzeIntegrityError):
+                        _admit(video, *batch[video], canonical)
+                self.assertEqual(publisher.call_count, int(race == "during_publication"))
+                self.assertEqual(final.read_bytes(), competing)
 
     def test_worker_starts_with_fresh_gold_and_validates_batch_before_writing(self):
         for state in ("fresh", "conflict", "legacy"):

@@ -23,7 +23,6 @@ from league_knowledge_platform.run_lock import execution_guard
 def _inputs(roots, canonical):
     """Validate all inputs and reject conflicting identities before publication."""
     selected = {}
-    witnesses = {}
     for root in (Path(canonical.root), *roots):
         config = core.BronzeConfig(root)
         for path in sorted((root / "youtube").glob("id-*.json")):
@@ -34,22 +33,24 @@ def _inputs(roots, canonical):
             if path != core.canonical_bronze_path(video, config):
                 raise ValueError(f"Invalid Bronze path for {video}")
             if video in selected:
-                _require_compatible(witnesses[video], artifact, video)
+                original_path, original, witness = selected[video]
+                _require_compatible(witness, artifact, video)
+                if artifact["transcript"]["source_track_id"] is not None:
+                    selected[video] = original_path, original, artifact
             else:
-                selected[video] = path, artifact
-                witnesses[video] = artifact
-            if artifact["transcript"]["source_track_id"] is not None:
-                witnesses[video] = artifact
+                selected[video] = path, artifact, artifact
     return selected
 
 
-def _admit(video, source, artifact, canonical):
+def _admit(video, source, artifact, witness, canonical):
     final = core.canonical_bronze_path(video, canonical)
     if final.exists() or final.is_symlink():
-        _read_canonical(final, artifact, video)
+        _read_canonical(final, witness, video)
         return
     content = source.read_bytes()
-    _require_compatible(artifact, decode_bronze_artifact(content), video)
+    incoming = decode_bronze_artifact(content)
+    _require_compatible(artifact, incoming, video)
+    _require_compatible(witness, incoming, video)
     final.parent.mkdir(parents=True, exist_ok=True)
     temporary = None
     try:
@@ -61,7 +62,7 @@ def _admit(video, source, artifact, canonical):
         try:
             publish(temporary, final)
         except FileExistsError:
-            _read_canonical(final, artifact, video)
+            _read_canonical(final, witness, video)
         confirm_durable(final)
     finally:
         if temporary is not None:
@@ -105,10 +106,10 @@ def main():
 
         sync()
         while True:
-            for video, (path, artifact) in batch.items():
+            for video, (path, artifact, witness) in batch.items():
                 if video in prepared:
                     continue
-                _admit(video, path, artifact, bronze)
+                _admit(video, path, artifact, witness, bronze)
                 core.clean_bronze_source(video, bronze_config=bronze, silver_config=silver)
                 core.segment_silver_source(video, capability=segmenter, bronze_config=bronze,
                                            silver_config=silver, config=segmentation)
