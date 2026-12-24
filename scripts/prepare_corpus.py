@@ -79,16 +79,22 @@ def main():
     bronze = core.BronzeConfig(ROOT / defaults.BRONZE_ROOT)
     silver = core.SilverConfig(ROOT / defaults.SILVER_ROOT)
     segmentation = core.SegmentationConfig(ROOT / defaults.SEGMENTATION_ROOT)
+    validated = core.SectionValidationConfig(ROOT / defaults.SECTION_KNOWLEDGE_ROOT)
     source = core.SourceAuditConfig(ROOT / defaults.SOURCE_KNOWLEDGE_ROOT)
     gold = core.GoldConfig()
     index = core.RetrievalIndexConfig()
     profile = core.decode_embedding_profile(json.loads(args.embedding_profile.read_bytes()))
     embedding = core.LocalSentenceTransformerEmbedding(args.embedding_model, profile)
-    configs = dict(silver_config=silver, segmentation_config=segmentation, config=source)
+    configs = dict(silver_config=silver, segmentation_config=segmentation,
+                   section_validation_config=validated, config=source)
     prepared = set()
     with execution_guard(index.path.with_suffix(".preparation")), ExitStack() as stack:
         batch = _inputs(roots, bronze)
-        core.initialize_gold_integration_store(gold)
+        selector = gold.root / "CURRENT.json"
+        if selector.exists() or selector.is_symlink():
+            core.load_gold_history(gold)
+        else:
+            core.initialize_gold_integration_store(gold)
         segmenter = stack.enter_context(core.DeepSeekSegmentationAdapter())
         extractor = stack.enter_context(core.DeepSeekExtractionAdapter())
         integrator = stack.enter_context(core.DeepSeekIntegrationAgent())

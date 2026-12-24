@@ -1,6 +1,7 @@
 from contextlib import nullcontext
 import json
 from pathlib import Path
+from shutil import copytree
 import sys
 from tempfile import TemporaryDirectory
 import unittest
@@ -8,7 +9,7 @@ from unittest.mock import patch
 
 from league_knowledge_platform import (
     BronzeConfig, GoldConfig, RetrievalIndexConfig, canonical_bronze_path, construct_bronze_artifact,
-    load_gold_snapshot, profile_document,
+    initialize_gold_store, load_gold_history, load_gold_snapshot, open_retrieval_index, profile_document,
 )
 from league_knowledge_platform import defaults
 from league_knowledge_platform.bronze import BronzeIntegrityError
@@ -16,6 +17,8 @@ from scripts import prepare_corpus
 from scripts.prepare_corpus import _admit, _inputs
 from retrieval_fixtures import FakeEmbedding
 from test_bronze import NOW, selected_source
+from test_gold_provenance import source_workspace
+from test_simple_gold import ScriptedBlocks, block
 
 
 class PrepareCorpusTests(unittest.TestCase):
@@ -47,8 +50,8 @@ class PrepareCorpusTests(unittest.TestCase):
                 _inputs((first, second), canonical)
 
     def test_worker_starts_with_fresh_gold_and_validates_batch_before_writing(self):
-        for conflict in (False, True):
-            with self.subTest(conflict=conflict), TemporaryDirectory() as directory:
+        for state in ("fresh", "conflict", "legacy"):
+            with self.subTest(state=state), TemporaryDirectory() as directory:
                 root = Path(directory).resolve()
                 gold = GoldConfig(root / "gold")
                 index = RetrievalIndexConfig(root / "index.sqlite3")
@@ -57,7 +60,11 @@ class PrepareCorpusTests(unittest.TestCase):
                 profile.write_text(json.dumps(profile_document(embedding.profile)), encoding="utf-8")
                 arguments = ["prepare_corpus", "--embedding-model", str(root),
                              "--embedding-profile", str(profile)]
-                if conflict:
+                if state == "legacy":
+                    initialize_gold_store(gold)
+                    selector = gold.root / "CURRENT.json"
+                    original = selector.read_bytes()
+                if state == "conflict":
                     for folder, track in ((defaults.BRONZE_ROOT, None), ("one", "track-one"), ("two", "track-two")):
                         path = canonical_bronze_path("A", BronzeConfig(root / folder))
                         path.parent.mkdir(parents=True, exist_ok=True)
@@ -75,12 +82,64 @@ class PrepareCorpusTests(unittest.TestCase):
                     patch.object(prepare_corpus.core, "DeepSeekExtractionAdapter", nullcontext),
                     patch.object(prepare_corpus.core, "DeepSeekIntegrationAgent", nullcontext),
                 ):
-                    if conflict:
+                    if state == "conflict":
                         with self.assertRaises(BronzeIntegrityError):
                             prepare_corpus.main()
                         self.assertFalse(gold.root.exists())
+                        self.assertFalse(index.path.exists())
+                    elif state == "legacy":
+                        with self.assertRaises(prepare_corpus.core.GoldHistoryError) as error:
+                            prepare_corpus.main()
+                        self.assertEqual(error.exception.code, "HISTORY_NOT_ENABLED")
+                        self.assertEqual(selector.read_bytes(), original)
                         self.assertFalse(index.path.exists())
                     else:
                         prepare_corpus.main()
                         self.assertEqual(load_gold_snapshot(gold).snapshot.documents, ())
                         self.assertTrue(index.path.is_file())
+
+    def test_worker_integrates_two_bronze_inputs_and_replays_audited_sources(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            gold = GoldConfig(root / "gold")
+            index = RetrievalIndexConfig(root / "index.sqlite3")
+            embedding = FakeEmbedding()
+            profile = root / "profile.json"
+            profile.write_text(json.dumps(profile_document(embedding.profile)), encoding="utf-8")
+            arguments = ["prepare_corpus", "--embedding-model", str(root), "--embedding-profile", str(profile)]
+            for video in ("A", "B"):
+                fixture, _, bronze_path = source_workspace(root / video, video)
+                arguments += ["--bronze-input", str(bronze_path.parents[1])]
+                for key, destination in (
+                    ("silver_config", defaults.SILVER_ROOT),
+                    ("segmentation_config", defaults.SEGMENTATION_ROOT),
+                    ("section_validation_config", defaults.SECTION_KNOWLEDGE_ROOT),
+                    ("config", defaults.SOURCE_KNOWLEDGE_ROOT),
+                ):
+                    copytree(fixture[key].root, root / destination, dirs_exist_ok=True)
+
+            agent = ScriptedBlocks(
+                lambda q: [block("Save Charm for an opening.", q["items"][0]["id"])], [],
+                lambda q: [block("Respect the engage window.", q["items"][0]["id"])], [],
+            )
+            with (
+                patch.object(sys, "argv", arguments),
+                patch.object(prepare_corpus, "ROOT", root),
+                patch.object(prepare_corpus.core, "GoldConfig", return_value=gold),
+                patch.object(prepare_corpus.core, "RetrievalIndexConfig", return_value=index),
+                patch.object(prepare_corpus.core, "LocalSentenceTransformerEmbedding", return_value=embedding),
+                patch.object(prepare_corpus.core, "DeepSeekSegmentationAdapter", nullcontext),
+                patch.object(prepare_corpus.core, "DeepSeekExtractionAdapter", nullcontext),
+                patch.object(prepare_corpus.core, "DeepSeekIntegrationAgent", lambda: nullcontext(agent)),
+            ):
+                prepare_corpus.main()
+                snapshot = load_gold_snapshot(gold)
+                self.assertEqual(len(snapshot.snapshot.documents), 1)
+                self.assertEqual(len(snapshot.snapshot.documents[0].units), 2)
+                history = load_gold_history(gold)
+                self.assertEqual(len(history.integrations), 2)
+                self.assertEqual(open_retrieval_index(snapshot, embedding, index_config=index).snapshot_reference,
+                                 snapshot.reference)
+                prepare_corpus.main()
+                self.assertEqual(load_gold_history(gold), history)
+                self.assertEqual(len(agent.requests), 4)
