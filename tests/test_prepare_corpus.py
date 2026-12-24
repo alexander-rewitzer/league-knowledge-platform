@@ -1,14 +1,20 @@
+from contextlib import nullcontext
 import json
 from pathlib import Path
+import sys
 from tempfile import TemporaryDirectory
 import unittest
+from unittest.mock import patch
 
 from league_knowledge_platform import (
     BronzeConfig, GoldConfig, RetrievalIndexConfig, canonical_bronze_path, construct_bronze_artifact,
+    load_gold_snapshot, profile_document,
 )
 from league_knowledge_platform import defaults
 from league_knowledge_platform.bronze import BronzeIntegrityError
+from scripts import prepare_corpus
 from scripts.prepare_corpus import _admit, _inputs
+from retrieval_fixtures import FakeEmbedding
 from test_bronze import NOW, selected_source
 
 
@@ -39,3 +45,42 @@ class PrepareCorpusTests(unittest.TestCase):
             duplicate.write_text(json.dumps(artifact), encoding="utf-8")
             with self.assertRaises(BronzeIntegrityError):
                 _inputs((first, second), canonical)
+
+    def test_worker_starts_with_fresh_gold_and_validates_batch_before_writing(self):
+        for conflict in (False, True):
+            with self.subTest(conflict=conflict), TemporaryDirectory() as directory:
+                root = Path(directory).resolve()
+                gold = GoldConfig(root / "gold")
+                index = RetrievalIndexConfig(root / "index.sqlite3")
+                embedding = FakeEmbedding()
+                profile = root / "profile.json"
+                profile.write_text(json.dumps(profile_document(embedding.profile)), encoding="utf-8")
+                arguments = ["prepare_corpus", "--embedding-model", str(root),
+                             "--embedding-profile", str(profile)]
+                if conflict:
+                    for folder, track in ((defaults.BRONZE_ROOT, None), ("one", "track-one"), ("two", "track-two")):
+                        path = canonical_bronze_path("A", BronzeConfig(root / folder))
+                        path.parent.mkdir(parents=True, exist_ok=True)
+                        artifact = construct_bronze_artifact(selected_source("A"), created_at_utc=NOW)
+                        artifact["transcript"]["source_track_id"] = track
+                        path.write_text(json.dumps(artifact), encoding="utf-8")
+                    arguments += ["--bronze-input", str(root / "one"), "--bronze-input", str(root / "two")]
+                with (
+                    patch.object(sys, "argv", arguments),
+                    patch.object(prepare_corpus, "ROOT", root),
+                    patch.object(prepare_corpus.core, "GoldConfig", return_value=gold),
+                    patch.object(prepare_corpus.core, "RetrievalIndexConfig", return_value=index),
+                    patch.object(prepare_corpus.core, "LocalSentenceTransformerEmbedding", return_value=embedding),
+                    patch.object(prepare_corpus.core, "DeepSeekSegmentationAdapter", nullcontext),
+                    patch.object(prepare_corpus.core, "DeepSeekExtractionAdapter", nullcontext),
+                    patch.object(prepare_corpus.core, "DeepSeekIntegrationAgent", nullcontext),
+                ):
+                    if conflict:
+                        with self.assertRaises(BronzeIntegrityError):
+                            prepare_corpus.main()
+                        self.assertFalse(gold.root.exists())
+                        self.assertFalse(index.path.exists())
+                    else:
+                        prepare_corpus.main()
+                        self.assertEqual(load_gold_snapshot(gold).snapshot.documents, ())
+                        self.assertTrue(index.path.is_file())

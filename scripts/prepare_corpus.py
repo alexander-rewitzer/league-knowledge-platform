@@ -23,6 +23,7 @@ from league_knowledge_platform.run_lock import execution_guard
 def _inputs(roots, canonical):
     """Validate all inputs and reject conflicting identities before publication."""
     selected = {}
+    witnesses = {}
     for root in (Path(canonical.root), *roots):
         config = core.BronzeConfig(root)
         for path in sorted((root / "youtube").glob("id-*.json")):
@@ -33,9 +34,12 @@ def _inputs(roots, canonical):
             if path != core.canonical_bronze_path(video, config):
                 raise ValueError(f"Invalid Bronze path for {video}")
             if video in selected:
-                _require_compatible(selected[video][1], artifact, video)
+                _require_compatible(witnesses[video], artifact, video)
             else:
                 selected[video] = path, artifact
+                witnesses[video] = artifact
+            if artifact["transcript"]["source_track_id"] is not None:
+                witnesses[video] = artifact
     return selected
 
 
@@ -82,7 +86,8 @@ def main():
     embedding = core.LocalSentenceTransformerEmbedding(args.embedding_model, profile)
     configs = dict(silver_config=silver, segmentation_config=segmentation, config=source)
     prepared = set()
-    with execution_guard(gold.root / "preparation"), ExitStack() as stack:
+    with execution_guard(index.path.with_suffix(".preparation")), ExitStack() as stack:
+        batch = _inputs(roots, bronze)
         core.initialize_gold_integration_store(gold)
         segmenter = stack.enter_context(core.DeepSeekSegmentationAdapter())
         extractor = stack.enter_context(core.DeepSeekExtractionAdapter())
@@ -94,7 +99,7 @@ def main():
 
         sync()
         while True:
-            for video, (path, artifact) in _inputs(roots, bronze).items():
+            for video, (path, artifact) in batch.items():
                 if video in prepared:
                     continue
                 _admit(video, path, artifact, bronze)
@@ -114,6 +119,7 @@ def main():
             if not args.watch:
                 return
             sleep(3)
+            batch = _inputs(roots, bronze)
 
 
 if __name__ == "__main__":
