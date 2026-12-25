@@ -7,6 +7,8 @@ import math
 from pathlib import Path, PurePosixPath
 import re
 
+from . import defaults
+
 
 class RetrievalIndexError(RuntimeError):
     """Sanitized technical failure; never includes query, knowledge or paths."""
@@ -123,7 +125,7 @@ def decode_embedding_profile(value):
 
 @dataclass(frozen=True, slots=True)
 class RetrievalIndexConfig:
-    path: Path = Path(".state/retrieval/index.sqlite3")
+    path: Path = defaults.PROJECT_ROOT / defaults.RETRIEVAL_INDEX_PATH
     timeout_seconds: float = 5.0
 
     def __post_init__(self):

@@ -1,6 +1,9 @@
 """Central non-secret service defaults; credentials belong to runtime configuration."""
 
+from pathlib import Path
 from typing import Final
+
+PROJECT_ROOT: Final = Path(__file__).resolve().parents[1]
 
 GOLD_INSPECTION_SEARCH_LIMIT: Final = 20
 GOLD_INSPECTION_MAX_PAGE_LIMIT: Final = 100
@@ -76,6 +79,7 @@ SOURCE_AUDIT_READ_TIMEOUT_SECONDS: Final = 120.0
 SOURCE_AUDIT_MAX_RESPONSE_BYTES: Final = 4 * 1024 * 1024
 
 GOLD_ROOT: Final = "data/gold"
+RETRIEVAL_INDEX_PATH: Final = ".state/retrieval/index.sqlite3"
 
 INTEGRATION_MODEL: Final = "deepseek-flash"
 INTEGRATION_AGENT_OUTPUT_LIMIT: Final = 32768
