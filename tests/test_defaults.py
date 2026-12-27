@@ -1,7 +1,6 @@
 """Central defaults preserve existing discovery and collection behavior."""
 
 import inspect
-from pathlib import Path
 import unittest
 from unittest.mock import patch
 
@@ -28,23 +27,23 @@ class DefaultsTests(unittest.TestCase):
                          defaults.GOLD_INSPECTION_SEARCH_LIMIT)
 
     def test_service_defaults_are_discoverable_and_keep_existing_contracts(self):
-        self.assertEqual(GoldConfig().root, Path(defaults.GOLD_ROOT).absolute())
-        self.assertEqual(DEFAULT_SOURCE_AUDIT_CONFIG.root, defaults.SOURCE_KNOWLEDGE_ROOT)
+        self.assertEqual(GoldConfig().root, defaults.PROJECT_ROOT / defaults.GOLD_ROOT)
+        self.assertEqual(DEFAULT_SOURCE_AUDIT_CONFIG.root, defaults.PROJECT_ROOT / defaults.SOURCE_KNOWLEDGE_ROOT)
         self.assertEqual(DEFAULT_SOURCE_AUDIT_CONFIG.max_semantic_rounds, 3)
         self.assertEqual(DEFAULT_SOURCE_AUDIT_CONFIG.audit_output_limit, defaults.SOURCE_AUDIT_OUTPUT_LIMIT)
         self.assertEqual(DEFAULT_SOURCE_AUDIT_CONFIG.validator_output_limit, defaults.SOURCE_VALIDATOR_OUTPUT_LIMIT)
         self.assertEqual(DeepSeekSourceAuditConfig().model, defaults.SOURCE_AUDIT_MODEL)
-        self.assertEqual(DEFAULT_SECTION_VALIDATION_CONFIG.root, defaults.SECTION_KNOWLEDGE_ROOT)
+        self.assertEqual(DEFAULT_SECTION_VALIDATION_CONFIG.root, defaults.PROJECT_ROOT / defaults.SECTION_KNOWLEDGE_ROOT)
         self.assertEqual(DEFAULT_SECTION_VALIDATION_CONFIG.max_semantic_rounds, 3)
         self.assertEqual(DeepSeekSectionJudgeConfig().model, defaults.SECTION_JUDGE_MODEL)
         self.assertEqual(DEFAULT_EXTRACTION_CONFIG.output_limit, defaults.EXTRACTION_OUTPUT_LIMIT)
         self.assertEqual(DeepSeekExtractionConfig().model, defaults.EXTRACTION_MODEL)
         self.assertEqual(DeepSeekExtractionConfig().max_response_bytes, defaults.EXTRACTION_MAX_RESPONSE_BYTES)
-        self.assertEqual(DEFAULT_SEGMENTATION_CONFIG.root, defaults.SEGMENTATION_ROOT)
+        self.assertEqual(DEFAULT_SEGMENTATION_CONFIG.root, defaults.PROJECT_ROOT / defaults.SEGMENTATION_ROOT)
         self.assertEqual(DEFAULT_SEGMENTATION_CONFIG.max_attempts, defaults.SEGMENTATION_MAX_ATTEMPTS)
         self.assertEqual(DeepSeekSegmentationConfig().model, defaults.SEGMENTATION_MODEL)
-        self.assertEqual(DEFAULT_SILVER_CONFIG.root, defaults.SILVER_ROOT)
-        self.assertEqual(DEFAULT_BRONZE_CONFIG.root, defaults.BRONZE_ROOT)
+        self.assertEqual(DEFAULT_SILVER_CONFIG.root, defaults.PROJECT_ROOT / defaults.SILVER_ROOT)
+        self.assertEqual(DEFAULT_BRONZE_CONFIG.root, defaults.PROJECT_ROOT / defaults.BRONZE_ROOT)
         self.assertEqual(defaults.MIN_VIDEO_DURATION_SECONDS, 180)
         self.assertEqual(defaults.MAX_VIDEO_DURATION_SECONDS, 1800)
         self.assertEqual(defaults.RANKING_TOP_K, 3)

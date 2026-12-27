@@ -52,10 +52,10 @@ Document identity, document version, Gold schema/contract versions and marker-fo
 
 ### Local publication
 
-The default root is `data/gold`, overridable through `GoldConfig`. Application code owns relative routing; there are no provider-authored paths. Paths reject traversal, Windows aliases/reserved names, case-insensitive collisions and symlink/junction escape. The store assumes an application-owned local filesystem; it is not a security boundary against an actor concurrently replacing directory components.
+The default root is `.state/corpus/gold`, overridable through `GoldConfig`. Application code owns relative routing; there are no provider-authored paths. Paths reject traversal, Windows aliases/reserved names, case-insensitive collisions and symlink/junction escape. The store assumes an application-owned local filesystem; it is not a security boundary against an actor concurrently replacing directory components.
 
 ```text
-data/gold/
+.state/corpus/gold/
   CURRENT.json
   snapshots/<storage-id>/
     manifest.json

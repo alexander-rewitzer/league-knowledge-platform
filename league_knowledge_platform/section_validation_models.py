@@ -213,7 +213,7 @@ class SectionJudgeCapabilityError(RuntimeError):
 
 @dataclass(frozen=True, slots=True)
 class SectionValidationConfig:
-    root: str | Path = defaults.SECTION_KNOWLEDGE_ROOT
+    root: str | Path = defaults.PROJECT_ROOT / defaults.SECTION_KNOWLEDGE_ROOT
     max_semantic_rounds: int = defaults.SECTION_VALIDATION_MAX_ROUNDS
     judge_output_limit: int = defaults.SECTION_JUDGE_OUTPUT_LIMIT
 

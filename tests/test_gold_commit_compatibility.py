@@ -99,7 +99,9 @@ class GoldCommitCompatibilityTests(unittest.TestCase):
         gold = GoldConfig(self.root / 'new-gold')
         initialize_gold_integration_store(gold)
         agent, validator = FakeAgent([real_create]), FakeValidator()
-        with working_directory(self.root):
+        with patch('league_knowledge_platform.gold_integration_input.DEFAULT_SOURCE_AUDIT_CONFIG',
+                   self.configs['config']), patch('league_knowledge_platform.gold_commit.DEFAULT_SOURCE_AUDIT_CONFIG',
+                                                  self.configs['config']), working_directory(self.root):
             first = integrate_source_knowledge('B', gold_config=gold, agent=agent, validator=validator, **configs)
             replay = integrate_source_knowledge('B', gold_config=gold, **configs)
         self.assertTrue(replay.reused)
@@ -146,8 +148,10 @@ class GoldCommitCompatibilityTests(unittest.TestCase):
     def test_default_empty_source_replays_without_semantic_calls(self):
         configs, _ = workspace(self.root / 'data-empty' / 'data', empty=True)
         process_source_knowledge('A', validator_capability=SourceValidator([validator_evaluation()]), **configs)
-        configs.pop('config')
-        with working_directory(self.root / 'data-empty'), \
+        source = configs.pop('config')
+        with patch('league_knowledge_platform.gold_integration_input.DEFAULT_SOURCE_AUDIT_CONFIG', source), \
+                patch('league_knowledge_platform.gold_commit.DEFAULT_SOURCE_AUDIT_CONFIG', source), \
+                working_directory(self.root / 'data-empty'), \
                 patch('legacy_gold_integration.prepare_gold_integration', wraps=prepare_gold_integration) as prepare:
             first = integrate_source_knowledge('A', gold_config=self.gold, **configs)
             before = files(self.gold.root)

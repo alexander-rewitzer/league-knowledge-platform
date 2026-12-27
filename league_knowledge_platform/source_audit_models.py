@@ -454,7 +454,7 @@ class SourceAuditCapabilityError(RuntimeError):
 
 @dataclass(frozen=True, slots=True)
 class SourceAuditConfig:
-    root: str | Path = defaults.SOURCE_KNOWLEDGE_ROOT
+    root: str | Path = defaults.PROJECT_ROOT / defaults.SOURCE_KNOWLEDGE_ROOT
     max_semantic_rounds: int = defaults.SOURCE_AUDIT_MAX_ROUNDS
     audit_output_limit: int = defaults.SOURCE_AUDIT_OUTPUT_LIMIT
     validator_output_limit: int = defaults.SOURCE_VALIDATOR_OUTPUT_LIMIT
