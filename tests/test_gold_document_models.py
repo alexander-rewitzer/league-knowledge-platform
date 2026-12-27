@@ -67,7 +67,7 @@ class GoldDocumentModelTests(unittest.TestCase):
                 replace(document(), **changes)
 
     def test_default_root_and_explicit_override_are_nonsecret(self):
-        self.assertEqual(GoldConfig().root, Path("data/gold").absolute())
+        self.assertEqual(GoldConfig().root, Path(".state/corpus/gold").absolute())
         self.assertEqual(GoldConfig("custom-gold").root, Path("custom-gold").absolute())
 
     def test_nested_model_tampering_is_revalidated_at_canonical_boundaries(self):

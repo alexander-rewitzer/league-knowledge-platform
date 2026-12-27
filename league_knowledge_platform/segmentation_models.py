@@ -162,7 +162,7 @@ class SegmentationCapability(Protocol):
 
 @dataclass(frozen=True, slots=True)
 class SegmentationConfig:
-    root: str | Path = defaults.SEGMENTATION_ROOT
+    root: str | Path = defaults.PROJECT_ROOT / defaults.SEGMENTATION_ROOT
     max_attempts: int = defaults.SEGMENTATION_MAX_ATTEMPTS
     retry_delays_seconds: tuple[float, float] = defaults.SEGMENTATION_RETRY_DELAYS_SECONDS
 

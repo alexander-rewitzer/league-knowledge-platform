@@ -25,7 +25,7 @@ Each page enriches its search results with available video metadata. Missing opt
 
 The source catalog stores only globally integrated YouTube video IDs. A selected source qualifies as integrated after its raw material has been successfully persisted to Bronze and registered. Discovery, collection, ranking, and rejection do not register sources. The Bronze integration API invokes `catalog.register_integrated(video_id)` only after persistence succeeds; repeating that registration is safe and preserves the first registration timestamp. The catalog does not perform or verify Bronze writes itself.
 
-Use SQLite 3.24 or newer with Python's standard-library `sqlite3`. Explicit initialization creates schema version 1; construction and reads never create or migrate a catalog. The database path is caller-controlled; `.state/knowledge_platform.sqlite3` is a suggested local path excluded from Git.
+Use SQLite 3.24 or newer with Python's standard-library `sqlite3`. Explicit initialization creates schema version 1; construction and reads never create or migrate a catalog. The database path is caller-controlled; `.state/corpus/sources.sqlite3` is a suggested local path excluded from Git.
 
 ```python
 from pathlib import Path
@@ -37,7 +37,7 @@ from league_knowledge_platform import (
 )
 
 # Explicit setup, separate from read-only collection.
-catalog = initialize_source_catalog(Path(".state/knowledge_platform.sqlite3"))
+catalog = initialize_source_catalog(Path(".state/corpus/sources.sqlite3"))
 target = load_targets()[0]
 result = collect_unseen_candidates(
     target,
@@ -149,13 +149,13 @@ from league_knowledge_platform import BronzeConfig, SilverConfig, clean_bronze_s
 
 result = clean_bronze_source(
     "existing-video-id",  # Use the video ID of an existing canonical Bronze source.
-    bronze_config=BronzeConfig(root="data/bronze"),
-    silver_config=SilverConfig(root="data/silver"),
+    bronze_config=BronzeConfig(root=".state/corpus/bronze"),
+    silver_config=SilverConfig(root=".state/corpus/silver"),
 )
 print(result.video_id, result.path, result.created)
 ```
 
-The central non-secret `SILVER_ROOT` default is `data/silver`. Silver reuses Bronze's source-centric filename encoding: `youtube/id-<lowercase ASCII hex>.json`. Runtime artifacts are ignored by Git. Neither target nor run context changes source identity.
+The central non-secret `SILVER_ROOT` default is `.state/corpus/silver`. Silver reuses Bronze's source-centric filename encoding: `youtube/id-<lowercase ASCII hex>.json`. Runtime artifacts are ignored by Git. Neither target nor run context changes source identity.
 
 Cleaning applies exactly `unicodedata.normalize("NFC", source_text)` followed by `" ".join(normalized.split())` to every Bronze segment's original `source_text`. This normalizes whitespace to ordinary spaces, collapses runs and trims boundaries. Repetitions, unusual wording, advertisements, sponsor passages and filler remain. No paraphrasing, punctuation invention, semantic filtering or logical segmentation occurs.
 
@@ -209,7 +209,7 @@ flowchart TD
 
 One application-owned budget permits at most three capability invocations per explicit processing operation. Network/provider failures, malformed responses and invalid partitions share it; HTTP retries are disabled. Authentication/configuration/context-limit failures stop promptly. Complete input is sent on every attempt. There is no section-size policy, transcript truncation, fixed-size fallback or technical-window segmentation. Truncated output is rejected; a remaining attempt may request a larger response allowance. Provider capacity, response limits and timeouts can still produce explicit failure, never a partial canonical result.
 
-The central `SEGMENTATION_ROOT` default is `data/silver-sections`, with source-centric `youtube/id-<ASCII hex>.json` naming. Configure `SilverConfig`, `BronzeConfig` and `SegmentationConfig` roots separately and serialize calls. Both schema and segmentation contract are version 1. Results retain source/acquisition/track metadata, exact Silver-byte hash/reference, upstream Bronze provenance, section membership/timing and bounded provider/model/prompt/attempt metadata. They omit raw prompts, rejected responses and credentials.
+The central `SEGMENTATION_ROOT` default is `.state/corpus/silver-sections`, with source-centric `youtube/id-<ASCII hex>.json` naming. Configure `SilverConfig`, `BronzeConfig` and `SegmentationConfig` roots separately and serialize calls. Both schema and segmentation contract are version 1. Results retain source/acquisition/track metadata, exact Silver-byte hash/reference, upstream Bronze provenance, section membership/timing and bounded provider/model/prompt/attempt metadata. They omit raw prompts, rejected responses and credentials.
 
 No result means no completed canonical outcome is available. SEGMENTED means successful segmentation. All-empty valid Silver produces durable NO_SEGMENTABLE_CONTENT with zero sections, zero semantic calls and no required credentials. All-advertisement nonempty input is still SEGMENTED even when its CONTENT view is empty. Extraction treats the empty outcome as terminal and performs no second SEGMENT stage.
 
@@ -227,18 +227,18 @@ from league_knowledge_platform import (
     integrate_selected_source,
 )
 
-catalog = initialize_source_catalog(".state/knowledge_platform.sqlite3")
+catalog = initialize_source_catalog(".state/corpus/sources.sqlite3")
 # selected is the successful in-memory result from select_source(...).
 result = integrate_selected_source(
     selected,
     catalog=catalog,
-    config=BronzeConfig(root="data/bronze"),
+    config=BronzeConfig(root=".state/corpus/bronze"),
     context=BronzeIntegrationContext(run_id="optional-logical-run-id"),
 )
 print(result.video_id, result.path, result.created, result.registered)
 ```
 
-Keep one Bronze root for every caller sharing a source catalog, and serialize integration calls. The central non-secret `BRONZE_ROOT` default is `data/bronze`. Runtime artifacts are ignored by Git. `canonical_bronze_path(video_id, config)` maps each case-sensitive source ID to `youtube/id-<lowercase ASCII hex>.json`: `A` becomes `id-41.json`, while `a` becomes `id-61.json`, including on case-insensitive Windows filesystems. Target/run identity never changes the path. The canonical YouTube URL is derived from the validated ID.
+Keep one Bronze root for every caller sharing a source catalog, and serialize integration calls. The central non-secret `BRONZE_ROOT` default is `.state/corpus/bronze`. Runtime artifacts are ignored by Git. `canonical_bronze_path(video_id, config)` maps each case-sensitive source ID to `youtube/id-<lowercase ASCII hex>.json`: `A` becomes `id-41.json`, while `a` becomes `id-61.json`, including on case-insensitive Windows filesystems. Target/run identity never changes the path. The canonical YouTube URL is derived from the validated ID.
 
 Each UTF-8 JSON artifact has `schema_version: 1` and `source`, `acquisition`, `selection` and `transcript` sections. It retains available discovery metadata, the original target/run/timestamps, winner-only quality and comparative provenance, provider/track metadata, full normalized transcript text and every acquired segment's raw/normalized text, original index and timing. Decimal seconds are stored as strings without binary float conversion. Unavailable optional metadata remains null. Runtime provider handles, rejected/losing transcripts and other candidates' assessments are omitted. `construct_bronze_artifact`, `decode_bronze_artifact` and `validate_bronze_artifact` expose the same strict contract.
 
@@ -331,7 +331,7 @@ At most three **completed semantic rounds** occur per explicit operation. A roun
 
 Both item-bearing and NO_KNOWLEDGE_PROPOSED proposals undergo all five gates. Accepted zero-item section knowledge is a durable reviewed result, distinct from unprocessed input, technical failure, exhausted validation and upstream NO_SEGMENTABLE_CONTENT. Acceptance is the Judge's semantic judgment, not an objective guarantee of truth or completeness. Automated offline fixtures verify contracts and control flow, not live semantic accuracy.
 
-Successful checkpoints use schema 1 / validation contract 1 under `data/validated-sections/youtube/id-<ASCII hex>/section-000001.json`, excluded from Git. They retain accepted KnowledgeItems, exact upstream references, extraction/Judge metadata, completed rounds and gate diagnoses without duplicating transcripts or rejected proposal text. The first compatible durable result wins. Reuse validates compatibility and makes no LLM calls; corrupt/incompatible artifacts or changed upstream hashes/contracts fail without overwrite. Model configuration alone does not regenerate compatible knowledge.
+Successful checkpoints use schema 1 / validation contract 1 under `.state/corpus/validated-sections/youtube/id-<ASCII hex>/section-000001.json`, excluded from Git. They retain accepted KnowledgeItems, exact upstream references, extraction/Judge metadata, completed rounds and gate diagnoses without duplicating transcripts or rejected proposal text. The first compatible durable result wins. Reuse validates compatibility and makes no LLM calls; corrupt/incompatible artifacts or changed upstream hashes/contracts fail without overwrite. Model configuration alone does not regenerate compatible knowledge.
 
 Publication uses owned unique staging, flush/validation, atomic non-overwriting publication and final revalidation. A compatible racing winner is reused; same-section races can duplicate transient provider work. An operation cleans only its own temporary file; crash leftovers are ignored, not promoted or swept while other operations may run. `operation_rounds_used` describes this call; the checkpoint's `semantic_rounds_used` describes its original accepted history. `load_validated_section_knowledge` only reads; processing also confirms durability before returning success.
 
@@ -368,7 +368,7 @@ The Audit Agent returns a complete candidate, not patches. Each validated input 
 
 The separate Validator checks seven binary gates: SOURCE_FAITHFULNESS, FULL_INPUT_COVERAGE, NO_KNOWLEDGE_LOSS, CROSS_SECTION_DEDUPLICATION, COHERENCE_ATOMICITY, CONFLICT_PRESERVATION and PROVENANCE_INTEGRITY. Application code derives PASS only from all seven PASS verdicts. REJECT returns original inputs, the complete previous candidate and actionable feedback for a complete replacement. Only a valid candidate plus valid completed evaluation consumes a semantic round, with at most three per explicit operation. Operational failures abort without consuming the failed round; three REJECTs raise `SOURCE_AUDIT_FAILED`. There are no hidden HTTP retries, partial-source windows, truncation or fallback knowledge. A diagnosed upstream coverage defect fails explicitly for upstream review; it is never silently repaired by extracting new knowledge.
 
-PASS atomically publishes a versioned `SourceKnowledgeArtifact` under the configurable `data/source-knowledge` root. Outcomes are KNOWLEDGE_AVAILABLE or NO_SOURCE_KNOWLEDGE. Empty validated input constructs an empty candidate deterministically without calling the Audit Agent; the Validator still runs before persistence. Fully verified ads-only or upstream NO_SEGMENTABLE_CONTENT sources can produce the empty source outcome, retaining the distinct upstream outcome and no invented items.
+PASS atomically publishes a versioned `SourceKnowledgeArtifact` under the configurable `.state/corpus/source-knowledge` root. Outcomes are KNOWLEDGE_AVAILABLE or NO_SOURCE_KNOWLEDGE. Empty validated input constructs an empty candidate deterministically without calling the Audit Agent; the Validator still runs before persistence. Fully verified ads-only or upstream NO_SEGMENTABLE_CONTENT sources can produce the empty source outcome, retaining the distinct upstream outcome and no invented items.
 
 The first compatible durable artifact is canonical. Reuse checks supported schema/audit-contract versions and exact upstream state, including every required checkpoint hash, with zero provider calls or credentials. Recorded model/prompt versions are audit metadata and do not themselves invalidate compatibility; a materially changed semantic contract requires a new source-audit contract version. Corrupt, changed or incompatible artifacts fail without replacement. Same-source races preserve the first compatible winner using owned staging files; crash leftovers are ignored. Failed-loop progress is transient.
 
@@ -405,7 +405,7 @@ The pure contract has no fixed League ontology, embeddings, retrieval scores, In
 ```python
 from league_knowledge_platform import GoldConfig, initialize_gold_store, load_gold_snapshot
 
-config = GoldConfig()  # non-secret default: data/gold
+config = GoldConfig()  # non-secret default: .state/corpus/gold
 initialize_gold_store(config)  # explicit empty initialization; no seed documents
 loaded = load_gold_snapshot(config)  # read-only; validates complete selected state
 ```
@@ -470,7 +470,7 @@ The [inspection API](../league_knowledge_platform/gold_inspection.py) opens an e
 ```python
 from league_knowledge_platform import GoldConfig, open_gold_inspection
 
-inspection = open_gold_inspection(GoldConfig("data/gold"))
+inspection = open_gold_inspection(GoldConfig())
 page = inspection.search_gold("Charm wave", limit=20)
 for match in page.matches:
     print(match.unit.unit.knowledge_id, match.unit.unit.status.value)
@@ -529,8 +529,8 @@ from league_knowledge_platform import (
     rebuild_retrieval_index, synchronize_retrieval_index, open_retrieval_index,
 )
 
-gold = GoldConfig("data/gold")
-index = RetrievalIndexConfig(".state/retrieval/index.sqlite3")
+gold = GoldConfig()
+index = RetrievalIndexConfig()
 # embedding is the local capability for the chosen profile.
 rebuild_retrieval_index(embedding, gold_config=gold, index_config=index)  # Explicit setup/recovery.
 synchronize_retrieval_index(embedding, gold_config=gold, index_config=index)
@@ -620,7 +620,7 @@ New successes retain the exact source reference, integration identity, base and 
 
 ## Resumable acquisition runs
 
-For regular corpus preparation, run `python scripts/prepare_corpus.py --embedding-model MODEL_DIRECTORY --embedding-profile PROFILE_JSON`. Repeat `--bronze-input DIRECTORY` to admit additional Bronze roots, and use `--watch` to process newly published files while acquisition runs independently. The command keeps one canonical Bronze copy per video for evidence resolution. It uses shared Silver, Gold and Retrieval Index paths from the checkout defaults and holds one local preparation guard while writing. Existing Gold integrations are replayed before further semantic work. An existing legacy Gold store requires explicit history opt-in before this command can use it. An error stops the worker with its durable checkpoints available for a later invocation.
+For the regular corpus, run `python scripts/acquire_corpus.py` and `python scripts/prepare_corpus.py --watch --embedding-model MODEL_DIRECTORY --embedding-profile PROFILE_JSON` in separate terminals. The acquisition command creates a logical run in the shared SQLite database. Use `--resume RUN_ID` to continue a recorded run. Both commands use the checkout's `.state/corpus` defaults, with a single Bronze input, Silver, Gold and Retrieval Index. They do not create run-specific corpus folders. Acquisition atomically publishes Bronze files while the preparation worker reads completed files and serializes Gold writes. Existing Gold integrations are replayed before further semantic work. An existing legacy Gold store requires explicit history opt-in before this command can use it. Existing private corpora require a separately controlled transfer.
 
 `AcquisitionRunService` composes the existing components sequentially. `start_new_run()` creates a fresh UUID and persists every target from the current validated catalog. `resume_run(run_id)` requires an existing ID and uses only that run's original target data. It never guesses the latest run or loads a newer catalog to change an existing run.
 
@@ -637,8 +637,8 @@ from league_knowledge_platform import (
     initialize_run_repository,
 )
 
-state = initialize_run_repository(Path(".state/acquisition-runs.sqlite3"))
-sources = SQLiteSourceCatalog(Path(".state/knowledge_platform.sqlite3"))
+state = initialize_run_repository(Path(".state/corpus/runs.sqlite3"))
+sources = SQLiteSourceCatalog(Path(".state/corpus/sources.sqlite3"))
 fallback = TranscriptAPICaptionProvider.from_environment()
 with (
     YouTubeCaptionProvider() as captions,
@@ -682,7 +682,7 @@ Existing run schema v1 is rejected by normal initialization/use. With no executo
 from league_knowledge_platform import migrate_run_repository_v1_to_v2
 
 state = migrate_run_repository_v1_to_v2(
-    ".state/acquisition-runs.sqlite3",
+    ".state/corpus/runs.sqlite3",
     backup_path=".state/acquisition-runs-v1.backup.sqlite3",
 )
 ```

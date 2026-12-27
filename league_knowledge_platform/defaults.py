@@ -4,6 +4,9 @@ from pathlib import Path
 from typing import Final
 
 PROJECT_ROOT: Final = Path(__file__).resolve().parents[1]
+CORPUS_ROOT: Final = Path(".state/corpus")
+ACQUISITION_RUN_PATH: Final = CORPUS_ROOT / "runs.sqlite3"
+SOURCE_CATALOG_PATH: Final = CORPUS_ROOT / "sources.sqlite3"
 
 GOLD_INSPECTION_SEARCH_LIMIT: Final = 20
 GOLD_INSPECTION_MAX_PAGE_LIMIT: Final = 100
@@ -42,9 +45,9 @@ SELECTION_MAX_DIMENSION_CHARACTERS: Final = 256
 MAX_TARGET_ATTEMPTS: Final = 3
 RUN_STATE_TIMEOUT_SECONDS: Final = 5.0
 
-BRONZE_ROOT: Final = "data/bronze"
-SILVER_ROOT: Final = "data/silver"
-SEGMENTATION_ROOT: Final = "data/silver-sections"
+BRONZE_ROOT: Final = CORPUS_ROOT / "bronze"
+SILVER_ROOT: Final = CORPUS_ROOT / "silver"
+SEGMENTATION_ROOT: Final = CORPUS_ROOT / "silver-sections"
 SEGMENTATION_MODEL: Final = "deepseek-flash"
 SEGMENTATION_MAX_ATTEMPTS: Final = 3
 SEGMENTATION_RETRY_DELAYS_SECONDS: Final = (1.0, 2.0)
@@ -61,7 +64,7 @@ EXTRACTION_MAX_RESPONSE_BYTES: Final = 4 * 1024 * 1024
 EXTRACTION_TEMPERATURE: Final = 0
 EXTRACTION_THINKING_MODE: Final = "disabled"
 
-SECTION_KNOWLEDGE_ROOT: Final = "data/validated-sections"
+SECTION_KNOWLEDGE_ROOT: Final = CORPUS_ROOT / "validated-sections"
 SECTION_VALIDATION_MAX_ROUNDS: Final = 3
 SECTION_JUDGE_MODEL: Final = "deepseek-flash"
 SECTION_JUDGE_OUTPUT_LIMIT: Final = 8192
@@ -69,7 +72,7 @@ SECTION_JUDGE_CONNECT_TIMEOUT_SECONDS: Final = 10.0
 SECTION_JUDGE_READ_TIMEOUT_SECONDS: Final = 120.0
 SECTION_JUDGE_MAX_RESPONSE_BYTES: Final = 4 * 1024 * 1024
 
-SOURCE_KNOWLEDGE_ROOT: Final = "data/source-knowledge"
+SOURCE_KNOWLEDGE_ROOT: Final = CORPUS_ROOT / "source-knowledge"
 SOURCE_AUDIT_MAX_ROUNDS: Final = 3
 SOURCE_AUDIT_MODEL: Final = "deepseek-flash"
 SOURCE_AUDIT_OUTPUT_LIMIT: Final = 32768
@@ -78,8 +81,8 @@ SOURCE_AUDIT_CONNECT_TIMEOUT_SECONDS: Final = 10.0
 SOURCE_AUDIT_READ_TIMEOUT_SECONDS: Final = 120.0
 SOURCE_AUDIT_MAX_RESPONSE_BYTES: Final = 4 * 1024 * 1024
 
-GOLD_ROOT: Final = "data/gold"
-RETRIEVAL_INDEX_PATH: Final = ".state/retrieval/index.sqlite3"
+GOLD_ROOT: Final = CORPUS_ROOT / "gold"
+RETRIEVAL_INDEX_PATH: Final = CORPUS_ROOT / "index.sqlite3"
 
 INTEGRATION_MODEL: Final = "deepseek-flash"
 INTEGRATION_AGENT_OUTPUT_LIMIT: Final = 32768

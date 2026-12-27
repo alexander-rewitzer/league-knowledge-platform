@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Protocol
 
 from . import _bronze_filesystem as filesystem
-from .defaults import BRONZE_ROOT, SELECTION_MAX_RATIONALE_CHARACTERS
+from .defaults import PROJECT_ROOT, BRONZE_ROOT, SELECTION_MAX_RATIONALE_CHARACTERS
 from .models import ChampionTarget, _require_video_id
 from .selection_models import (
     CandidateQualityAssessment, ComparativeCandidateAssessment, QualityGateResult,
@@ -54,7 +54,7 @@ class IntegratedSourceCatalog(Protocol):
 
 @dataclass(frozen=True, slots=True)
 class BronzeConfig:
-    root: str | Path = BRONZE_ROOT
+    root: str | Path = PROJECT_ROOT / BRONZE_ROOT
 
     def __post_init__(self):
         if not isinstance(self.root, (str, Path)) or not str(self.root).strip():

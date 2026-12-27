@@ -9,7 +9,7 @@ python scripts/champion_targets.py --help
 
 ## Load local targets and reuse a Knowledge Catalog
 
-Start `python` in the repository root and run this example. It reads the committed Champion target catalog and creates a new empty Gold/history store inside an automatically removed temporary directory. It never initializes or changes your `data/gold` store.
+Start `python` in the repository root and run this example. It reads the committed Champion target catalog and creates a new empty Gold/history store inside an automatically removed temporary directory. It never initializes or changes your `.state/corpus/gold` store.
 
 ```python
 from pathlib import Path

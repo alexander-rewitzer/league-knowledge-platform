@@ -16,7 +16,7 @@ from .bronze import (
     BRONZE_SCHEMA_VERSION, DEFAULT_BRONZE_CONFIG, BronzeConfig, BronzeContractError,
     canonical_bronze_path, decode_bronze_artifact, validate_bronze_artifact,
 )
-from .defaults import SILVER_ROOT
+from .defaults import PROJECT_ROOT, SILVER_ROOT
 from .models import _require_video_id
 from .transcript_models import CaptionKind
 
@@ -52,7 +52,7 @@ class SilverFilesystemError(SilverError):
 
 @dataclass(frozen=True, slots=True)
 class SilverConfig:
-    root: str | Path = SILVER_ROOT
+    root: str | Path = PROJECT_ROOT / SILVER_ROOT
 
     def __post_init__(self):
         if not isinstance(self.root, (str, Path)) or not str(self.root).strip():
