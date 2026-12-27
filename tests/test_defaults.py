@@ -29,7 +29,7 @@ class DefaultsTests(unittest.TestCase):
 
     def test_service_defaults_are_discoverable_and_keep_existing_contracts(self):
         self.assertEqual(GoldConfig().root, Path(defaults.GOLD_ROOT).absolute())
-        self.assertEqual(DEFAULT_SOURCE_AUDIT_CONFIG.root, defaults.SOURCE_KNOWLEDGE_ROOT)
+        self.assertEqual(DEFAULT_SOURCE_AUDIT_CONFIG.root, defaults.PROJECT_ROOT / defaults.SOURCE_KNOWLEDGE_ROOT)
         self.assertEqual(DEFAULT_SOURCE_AUDIT_CONFIG.max_semantic_rounds, 3)
         self.assertEqual(DEFAULT_SOURCE_AUDIT_CONFIG.audit_output_limit, defaults.SOURCE_AUDIT_OUTPUT_LIMIT)
         self.assertEqual(DEFAULT_SOURCE_AUDIT_CONFIG.validator_output_limit, defaults.SOURCE_VALIDATOR_OUTPUT_LIMIT)
