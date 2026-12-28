@@ -85,15 +85,23 @@ def _search_fields(row):
 class GoldInspection:
     """One validated, immutable selection; methods never refresh or write files.
 
-    Construction always uses the canonical loader. Future callers bind plans to
-    reference and own stale-base checks. This is not a filesystem monitoring API.
+    Construction uses the canonical loader unless the writer passes its already
+    validated selection. Callers bind plans to the reference and check stale bases.
     """
 
     _loaded: LoadedGoldSnapshot = field(repr=False)
     _rows: tuple[GoldUnitView, ...] = field(repr=False)
 
     def __init__(self, config=GoldConfig()):
-        loaded = load_gold_snapshot(config)
+        self._initialize(load_gold_snapshot(config))
+
+    @classmethod
+    def _from_loaded(cls, loaded):
+        inspection = object.__new__(cls)
+        inspection._initialize(loaded)
+        return inspection
+
+    def _initialize(self, loaded):
         object.__setattr__(self, "_loaded", loaded)
         object.__setattr__(self, "_rows", _unit_views(loaded.snapshot))
 

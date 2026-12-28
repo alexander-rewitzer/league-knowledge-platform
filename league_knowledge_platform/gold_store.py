@@ -163,9 +163,13 @@ def load_gold_document(snapshot: LoadedGoldSnapshot, document_id: str):
 def stage_gold_snapshot(snapshot: GoldSnapshot, *, config=GoldConfig(), base: GoldSnapshotReference,
                         routes=None) -> StagedGoldSnapshot:
     """Write an unselected complete snapshot. No semantic decision or canonical change."""
+    return _stage_gold_snapshot(snapshot, config=config, base=base, routes=routes)
+
+
+def _stage_gold_snapshot(snapshot, *, config, base, routes, loaded_gold=None):
     with _storage_errors():
         _config(config)
-        current = load_gold_snapshot(config)
+        current = load_gold_snapshot(config) if loaded_gold is None else loaded_gold
         if current.reference != base:
             raise GoldStaleBaseError("STALE_BASE")
         validate_document_transition(current.snapshot, snapshot)
