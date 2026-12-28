@@ -219,7 +219,13 @@ def verify_bronze_lineage(source, bronze_config, silver_config=DEFAULT_SILVER_CO
 
 
 def prepare_blocks(video_id, load_source, *, bronze_config, agent=None, gold_config=GoldConfig(),
-                   integration_config=IntegrationConfig(), _loaded_gold=None, **source_configs):
+                   integration_config=IntegrationConfig(), **source_configs):
+    return _prepare_blocks(video_id, load_source, bronze_config=bronze_config, agent=agent, gold_config=gold_config,
+                           integration_config=integration_config, source_configs=source_configs)
+
+
+def _prepare_blocks(video_id, load_source, *, bronze_config, agent, gold_config, integration_config,
+                    source_configs, loaded_gold=None):
     phase, section_id = "INPUT", None
     try:
         require(type(integration_config) is IntegrationConfig, "CONFIGURATION")
@@ -229,8 +235,8 @@ def prepare_blocks(video_id, load_source, *, bronze_config, agent=None, gold_con
         if not source.item_ids:
             return NoUsefulGoldKnowledge(source.reference)
         phase = "INSPECTION"
-        inspection = (open_gold_inspection(gold_config) if _loaded_gold is None
-                      else GoldInspection(gold_config, _loaded_gold=_loaded_gold))
+        inspection = (open_gold_inspection(gold_config) if loaded_gold is None
+                      else GoldInspection._from_loaded(loaded_gold))
         base = inspection._loaded.snapshot
         layouts = {d.document_id: document_layout(d) for d in base.documents}
         units = {u.knowledge_id: u for u in validate_gold_snapshot(base).units}

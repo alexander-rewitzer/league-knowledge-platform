@@ -92,8 +92,16 @@ class GoldInspection:
     _loaded: LoadedGoldSnapshot = field(repr=False)
     _rows: tuple[GoldUnitView, ...] = field(repr=False)
 
-    def __init__(self, config=GoldConfig(), *, _loaded_gold=None):
-        loaded = load_gold_snapshot(config) if _loaded_gold is None else _loaded_gold
+    def __init__(self, config=GoldConfig()):
+        self._initialize(load_gold_snapshot(config))
+
+    @classmethod
+    def _from_loaded(cls, loaded):
+        inspection = object.__new__(cls)
+        inspection._initialize(loaded)
+        return inspection
+
+    def _initialize(self, loaded):
         object.__setattr__(self, "_loaded", loaded)
         object.__setattr__(self, "_rows", _unit_views(loaded.snapshot))
 

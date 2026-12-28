@@ -117,8 +117,8 @@ class PrepareCorpusTests(unittest.TestCase):
                 patch.object(prepare_corpus.core, "DeepSeekIntegrationAgent", lambda: nullcontext(agent)),
                 patch.object(gold_commit, "read_selected_history", wraps=gold_commit.read_selected_history) as validate,
                 patch.object(gold_history, "read_selected_history", wraps=gold_history.read_selected_history) as other_reads,
-                patch.object(prepare_corpus.core, "synchronize_retrieval_index",
-                             wraps=prepare_corpus.core.synchronize_retrieval_index) as sync,
+                patch.object(prepare_corpus, "_synchronize_retrieval_index",
+                             wraps=prepare_corpus._synchronize_retrieval_index) as sync,
             ):
                 def publish_next(_interval):
                     if not staged:

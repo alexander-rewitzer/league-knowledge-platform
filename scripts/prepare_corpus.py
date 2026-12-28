@@ -2,6 +2,7 @@
 
 import argparse
 from contextlib import ExitStack
+from functools import cache
 import json
 from pathlib import Path
 import sys
@@ -15,6 +16,7 @@ import league_knowledge_platform as core
 from league_knowledge_platform import defaults
 from league_knowledge_platform.bronze import decode_bronze_artifact
 from league_knowledge_platform.gold_commit import _GoldWriterSession
+from league_knowledge_platform.retrieval_index import _rebuild_retrieval_index, _synchronize_retrieval_index
 from league_knowledge_platform.run_lock import execution_guard
 
 
@@ -67,8 +69,8 @@ def main():
             nonlocal pending, last_synced, syncing
             started = perf_counter()
             syncing = True
-            operation = core.synchronize_retrieval_index if index.path.exists() else core.rebuild_retrieval_index
-            result = operation(embedding, gold_config=gold, index_config=index, _load_gold=writer.load_snapshot)
+            operation = _synchronize_retrieval_index if index.path.exists() else _rebuild_retrieval_index
+            result = operation(embedding, gold_config=gold, index_config=index, load_gold=writer.load_snapshot)
             last_synced = result.snapshot_reference
             pending = 0
             syncing = False
@@ -77,12 +79,15 @@ def main():
         known_history = None
         integrated = set()
 
+        @cache
+        def bronze_path(video_id):
+            return core.canonical_bronze_path(video_id, bronze)
+
         def completed_paths():
             nonlocal known_history, integrated
             history = writer.history()
             if history.reference != known_history:
-                integrated = {core.canonical_bronze_path(record.source_reference.source_id, bronze)
-                              for record in history.integrations}
+                integrated = {bronze_path(record.source_reference.source_id) for record in history.integrations}
                 known_history = history.reference
             return integrated
 
@@ -102,10 +107,7 @@ def main():
                     print(f"Prepared {video} in {perf_counter() - started:.2f}s", flush=True)
                     if source_artifact is not None:
                         started = perf_counter()
-                        result = core.integrate_source_knowledge(
-                            video, agent=integrator, gold_config=gold, bronze_config=bronze,
-                            _session=writer, **configs,
-                        )
+                        result = writer.integrate(video, agent=integrator, bronze_config=bronze, **configs)
                         if not isinstance(result, core.NoUsefulGoldKnowledge) and not result.reused:
                             pending += 1
                         print(f"Gold processed {video} in {perf_counter() - started:.2f}s", flush=True)

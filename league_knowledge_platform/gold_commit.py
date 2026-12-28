@@ -8,13 +8,13 @@ from uuid import uuid4
 from . import _bronze_filesystem as source_fs, _gold_filesystem as fs
 from .gold_document_models import GoldConfig
 from .gold_store import (
-    LoadedGoldSnapshot, _manifest, _read_selection, _read_selector, stage_gold_snapshot,
+    LoadedGoldSnapshot, _manifest, _read_selection, _read_selector, _stage_gold_snapshot, stage_gold_snapshot,
 )
 from .gold_integration import prepare_gold_integration
 from .bronze import DEFAULT_BRONZE_CONFIG
 from .silver import DEFAULT_SILVER_CONFIG
 from .gold_application import logical_gold_hash
-from .gold_blocks import NoUsefulGoldKnowledge, PreparedGoldBlocks, validate_add_reuse, verify_bronze_lineage
+from .gold_blocks import NoUsefulGoldKnowledge, PreparedGoldBlocks, _prepare_blocks, validate_add_reuse, verify_bronze_lineage
 from .gold_integration_input import load_integration_source
 from .gold_integration_models import IntegrationConfig, IntegrationOperationalError
 from .gold_models import GoldContractError
@@ -56,6 +56,12 @@ class _GoldWriterSession:
         check(config == self.config, "SESSION_CONFIG")
         self.history()
         return self.loaded
+
+    def integrate(self, video_id, *, agent, bronze_config, **source_configs):
+        return _integrate_source_knowledge(
+            video_id, gold_config=self.config, bronze_config=bronze_config, agent=agent,
+            integration_config=IntegrationConfig(), clock=None, source_configs=source_configs, session=self,
+        )
 
     def accept(self, selector, reference, record, snapshot):
         check(_read_selector(self.config) == selector, "POST_PUBLICATION_INTEGRITY")
@@ -131,9 +137,13 @@ def _publish_prepared(result, record_builder, *, gold_config, clock, source_conf
         if result.would_change_gold:
             routes = {d.document_id: d.document_id
                       for d in result.candidate_snapshot.documents}
-            staging = {} if session is None else {"_loaded_gold": session.loaded}
-            target = stage_gold_snapshot(result.candidate_snapshot, config=gold_config,
-                                         base=result.base_reference, routes=routes, **staging).reference
+            if session is None:
+                target = stage_gold_snapshot(result.candidate_snapshot, config=gold_config,
+                                             base=result.base_reference, routes=routes).reference
+            else:
+                target = _stage_gold_snapshot(result.candidate_snapshot, config=gold_config,
+                                              base=result.base_reference, routes=routes,
+                                              loaded_gold=session.loaded).reference
         with fs.publication_guard(gold_config.root):
             selector, loaded = _read_selection(gold_config)
             view = (session.history(selector, loaded) if session is not None
@@ -208,28 +218,36 @@ def commit_prepared_integration(result, *, gold_config=GoldConfig(), bronze_conf
 
 
 def integrate_source_knowledge(video_id, *, gold_config=GoldConfig(), bronze_config=DEFAULT_BRONZE_CONFIG, agent=None,
-                               integration_config=IntegrationConfig(), clock=None, _session=None, **source_configs):
+                               integration_config=IntegrationConfig(), clock=None, **source_configs):
     """Return a compatible recorded success, a new durable success, or a valid empty result."""
+    return _integrate_source_knowledge(video_id, gold_config=gold_config, bronze_config=bronze_config,
+                                       agent=agent, integration_config=integration_config, clock=clock,
+                                       source_configs=source_configs)
+
+
+def _integrate_source_knowledge(video_id, *, gold_config, bronze_config, agent, integration_config, clock,
+                                source_configs, session=None):
     with history_errors():
         source = _admit_source(video_id, source_configs)
-        check(_session is None or _session.config == gold_config, "SESSION_CONFIG")
-        view = _session.history() if _session is not None else load_gold_history(gold_config)
+        view = session.history() if session is not None else load_gold_history(gold_config)
         prior = view.find_integration(source.reference)
         if prior is not None:
             return _reused(view, prior, source, gold_config, bronze_config=bronze_config,
                            silver_config=source_configs.get("silver_config", DEFAULT_SILVER_CONFIG))
-        if _session is not None:
-            preparation_configs = dict(source_configs, _loaded_gold=_session.loaded)
+        if session is not None:
+            prepared = _prepare_blocks(video_id, load_integration_source, agent=agent, gold_config=gold_config,
+                                       bronze_config=bronze_config, integration_config=integration_config,
+                                       source_configs=source_configs, loaded_gold=session.loaded)
         else:
-            preparation_configs = source_configs
-        prepared = prepare_gold_integration(video_id, agent=agent, gold_config=gold_config, bronze_config=bronze_config,
-                                           integration_config=integration_config, **preparation_configs)
+            prepared = prepare_gold_integration(video_id, agent=agent, gold_config=gold_config,
+                                               bronze_config=bronze_config, integration_config=integration_config,
+                                               **source_configs)
         check(prepared.source_reference == source.reference, "SOURCE_CHANGED")
         if isinstance(prepared, NoUsefulGoldKnowledge):
             return prepared
-        if _session is not None:
+        if session is not None:
             check(type(prepared) is PreparedGoldBlocks, "PREPARED_GOLD_BLOCKS")
             return _publish_prepared(prepared, _source_record, gold_config=gold_config, clock=clock,
-                                     source_configs=source_configs, bronze_config=bronze_config, session=_session)
+                                     source_configs=source_configs, bronze_config=bronze_config, session=session)
         return commit_prepared_integration(prepared, gold_config=gold_config, bronze_config=bronze_config,
                                            clock=clock, **source_configs)

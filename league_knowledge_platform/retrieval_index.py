@@ -232,11 +232,15 @@ def _recover_journal(config):
         if journal.exists(): journal.unlink()
 
 
-def rebuild_retrieval_index(embedding, *, gold_config=GoldConfig(), index_config=None, _load_gold=None):
+def rebuild_retrieval_index(embedding, *, gold_config=GoldConfig(), index_config=None):
     """Explicit initialization/recovery/profile replacement, never a query side effect."""
+    return _rebuild_retrieval_index(embedding, gold_config=gold_config, index_config=index_config,
+                                    load_gold=load_gold_snapshot)
+
+
+def _rebuild_retrieval_index(embedding, *, gold_config, index_config, load_gold):
     with _errors():
-        config, profile, loaded, projected = _maintenance_input(embedding, gold_config, index_config,
-                                                               _load_gold or load_gold_snapshot)
+        config, profile, loaded, projected = _maintenance_input(embedding, gold_config, index_config, load_gold)
         with fs.maintenance_guard(config.path):
             journal = config.path.with_name(config.path.name + "-journal")
             unrecoverable = False
@@ -288,11 +292,15 @@ def rebuild_retrieval_index(embedding, *, gold_config=GoldConfig(), index_config
                                    tuple(d.document_id for d in projected), (), True)
 
 
-def synchronize_retrieval_index(embedding, *, gold_config=GoldConfig(), index_config=None, _load_gold=None):
+def synchronize_retrieval_index(embedding, *, gold_config=GoldConfig(), index_config=None):
     """Incremental document replacement, with one atomic rows/ready-state commit."""
+    return _synchronize_retrieval_index(embedding, gold_config=gold_config, index_config=index_config,
+                                        load_gold=load_gold_snapshot)
+
+
+def _synchronize_retrieval_index(embedding, *, gold_config, index_config, load_gold):
     with _errors():
-        config, profile, loaded, projected = _maintenance_input(embedding, gold_config, index_config,
-                                                               _load_gold or load_gold_snapshot)
+        config, profile, loaded, projected = _maintenance_input(embedding, gold_config, index_config, load_gold)
         with fs.maintenance_guard(config.path):
             _recover_journal(config)
             meta, old_profile, old_reference, rows = _read_database(config.path, config)
