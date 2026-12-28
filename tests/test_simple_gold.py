@@ -11,7 +11,7 @@ from unittest.mock import patch
 
 import league_knowledge_platform as core
 from league_knowledge_platform import _gold_filesystem as fs
-from league_knowledge_platform.gold_commit import _source_record
+from league_knowledge_platform.gold_commit import _GoldWriterSession, _publish_prepared, _source_record
 from league_knowledge_platform.gold_history import GoldHistoryReference, coordinated_selector, history_node, history_path
 from league_knowledge_platform.gold_history_codec import document as record_document, encode_history
 from league_knowledge_platform.retrieval_index import synchronize_retrieval_index, open_retrieval_index
@@ -146,6 +146,26 @@ class SimpleGoldTests(unittest.TestCase):
         self.assertEqual(before.integrations, (first.integration,))
         core.commit_prepared_integration(fresh, gold_config=self.gold, bronze_config=core.BronzeConfig(self.root / "B" / "bronze"), **self.configs["B"])
         self.assertEqual(len(core.load_gold_history(self.gold).integrations), 2)
+
+    def test_writer_session_reloads_changed_selector_and_rejects_stale_candidate(self):
+        session = _GoldWriterSession(self.gold)
+        self.assertEqual(session.history().integrations, ())
+        stale = self.prepare("B", ScriptedBlocks(self.add("A block based on empty Gold."), []))
+        first = self.integrate("A", ScriptedBlocks(self.add("First committed block."), []))
+        kwargs = dict(gold_config=self.gold, bronze_config=core.BronzeConfig(self.root / "B" / "bronze"),
+                      source_configs=self.configs["B"], session=session, clock=None)
+        with self.assertRaises(core.GoldHistoryError) as caught:
+            _publish_prepared(stale, _source_record, **kwargs)
+        self.assertEqual(caught.exception.code, "STALE_PREPARED_INTEGRATION")
+        self.assertEqual(session.history().integrations, (first.integration,))
+
+        fresh = self.prepare("B", ScriptedBlocks(self.add("Second committed block."), []))
+        with patch.object(fs, "replace_selector", side_effect=OSError), self.assertRaises(core.GoldHistoryError):
+            _publish_prepared(fresh, _source_record, **kwargs)
+        self.assertEqual(core.load_gold_history(self.gold), session.history())
+        second = _publish_prepared(fresh, _source_record, **kwargs)
+        self.assertEqual(core.load_gold_history(self.gold), session.history())
+        self.assertEqual(session.history().integrations, (first.integration, second.integration))
 
     def test_useful_exact_reuse_without_mutation_and_gold_rename_rejected(self):
         prepared = self.prepare("A", ScriptedBlocks(self.add("A grounded block."), []))

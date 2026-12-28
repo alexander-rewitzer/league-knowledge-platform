@@ -1,5 +1,6 @@
 """Durable commit/replay of existing preparation, with one canonical selector."""
 
+from dataclasses import replace
 from datetime import datetime, timezone
 from hashlib import sha256
 from uuid import uuid4
@@ -28,6 +29,35 @@ from .gold_history_models import (
     GoldSourceIntegrationRecord, check,
 )
 from .gold_history_codec import document, encode_history
+
+
+class _GoldWriterSession:
+    """Keep a validated history only while its canonical selector is unchanged."""
+
+    def __init__(self, config):
+        self.config = config
+        self.selector = None
+        self.view = None
+
+    def history(self, selector=None, loaded=None):
+        with history_errors():
+            if selector is None:
+                selector = _read_selector(self.config)
+            if selector != self.selector:
+                if loaded is None:
+                    selector, loaded = _read_selection(self.config)
+                self.view = read_selected_history(self.config, selector, loaded)
+                self.selector = selector
+            return self.view
+
+    def accept(self, selector, reference, record):
+        check(_read_selector(self.config) == selector, "POST_PUBLICATION_INTEGRITY")
+        node = fs.read_bytes(history_path(self.config, reference.commit_id))
+        check(sha256(node).hexdigest() == reference.sha256, "POST_PUBLICATION_INTEGRITY")
+        self.view = replace(self.view, reference=reference, gold_reference=record.result_reference,
+                            integrations=(*self.view.integrations, record))
+        self.selector = selector
+        return self.view
 
 
 def _validate_source_match(result, source):
@@ -76,7 +106,8 @@ def _reused(view, record, source, gold_config=None, *, bronze_config=DEFAULT_BRO
     return GoldCommitResult(record, view.gold_reference, view.reference, True)
 
 
-def _publish_prepared(result, record_builder, *, gold_config, clock, source_configs, bronze_config=DEFAULT_BRONZE_CONFIG):
+def _publish_prepared(result, record_builder, *, gold_config, clock, source_configs,
+                      bronze_config=DEFAULT_BRONZE_CONFIG, session=None):
     """Publish a validated prepared result without additional semantic work.
 
     History must be enabled explicitly. A successful replay returns the prior ID,
@@ -84,7 +115,7 @@ def _publish_prepared(result, record_builder, *, gold_config, clock, source_conf
     """
     with history_errors():
         source = _source_matches(result, source_configs, bronze_config)
-        view = load_gold_history(gold_config)
+        view = session.history() if session is not None else load_gold_history(gold_config)
         prior = view.find_integration(result.source_reference)
         if prior is not None:
             return _reused(view, prior, source, gold_config, bronze_config=bronze_config,
@@ -98,7 +129,8 @@ def _publish_prepared(result, record_builder, *, gold_config, clock, source_conf
                                          base=result.base_reference, routes=routes).reference
         with fs.publication_guard(gold_config.root):
             selector, loaded = _read_selection(gold_config)
-            view = read_selected_history(gold_config, selector, loaded)
+            view = (session.history(selector, loaded) if session is not None
+                    else read_selected_history(gold_config, selector, loaded))
             source = _source_matches(result, source_configs, bronze_config)
             prior = view.find_integration(result.source_reference)
             if prior is not None:
@@ -120,13 +152,18 @@ def _publish_prepared(result, record_builder, *, gold_config, clock, source_conf
             if isinstance(timestamp, datetime):
                 timestamp = timestamp.isoformat()
             record = record_builder(result, target, timestamp)
+            if session is not None:
+                check(type(record) is GoldSourceIntegrationRecord, "SESSION_RECORD")
+                check(all(old.integration_id != record.integration_id for old in view.integrations),
+                      "DUPLICATE_INTEGRATION")
             identity = uuid4().hex
             content = encode_history(history_node(identity, view.reference, result.base_reference, target,
                 record.base_sha256, record.candidate_sha256, document(record)))
             fs.write_exclusive(history_path(gold_config, identity), content)
             reference = GoldHistoryReference(identity, sha256(content).hexdigest())
             proposed = coordinated_selector(target, reference)
-            read_selected_history(gold_config, proposed, LoadedGoldSnapshot(target, result.candidate_snapshot))
+            if session is None:
+                read_selected_history(gold_config, proposed, LoadedGoldSnapshot(target, result.candidate_snapshot))
             check(_read_selector(gold_config) == selector, "COMMIT_SELECTION_CHANGED")
             try:
                 fs.replace_selector(gold_config.root, encode_history(proposed))
@@ -138,7 +175,8 @@ def _publish_prepared(result, record_builder, *, gold_config, clock, source_conf
                 if found is None or found.integration_id != record.integration_id:
                     raise GoldCommitError("COMMIT_PUBLICATION_FAILED") from None
                 return GoldCommitResult(found, confirmed.gold_reference, confirmed.reference, False)
-            confirmed = load_gold_history(gold_config)
+            confirmed = (session.accept(proposed, reference, record) if session is not None
+                         else load_gold_history(gold_config))
             check(confirmed.reference == reference and confirmed.get_integration(record.integration_id) == record,
                   "POST_PUBLICATION_INTEGRITY")
             return GoldCommitResult(record, confirmed.gold_reference, confirmed.reference, False)
@@ -160,11 +198,12 @@ def commit_prepared_integration(result, *, gold_config=GoldConfig(), bronze_conf
 
 
 def integrate_source_knowledge(video_id, *, gold_config=GoldConfig(), bronze_config=DEFAULT_BRONZE_CONFIG, agent=None,
-                               integration_config=IntegrationConfig(), clock=None, **source_configs):
+                               integration_config=IntegrationConfig(), clock=None, _session=None, **source_configs):
     """Return a compatible recorded success, a new durable success, or a valid empty result."""
     with history_errors():
         source = _admit_source(video_id, source_configs)
-        view = load_gold_history(gold_config)
+        check(_session is None or _session.config == gold_config, "SESSION_CONFIG")
+        view = _session.history() if _session is not None else load_gold_history(gold_config)
         prior = view.find_integration(source.reference)
         if prior is not None:
             return _reused(view, prior, source, gold_config, bronze_config=bronze_config,
@@ -174,5 +213,9 @@ def integrate_source_knowledge(video_id, *, gold_config=GoldConfig(), bronze_con
         check(prepared.source_reference == source.reference, "SOURCE_CHANGED")
         if isinstance(prepared, NoUsefulGoldKnowledge):
             return prepared
+        if _session is not None:
+            check(type(prepared) is PreparedGoldBlocks, "PREPARED_GOLD_BLOCKS")
+            return _publish_prepared(prepared, _source_record, gold_config=gold_config, clock=clock,
+                                     source_configs=source_configs, bronze_config=bronze_config, session=_session)
         return commit_prepared_integration(prepared, gold_config=gold_config, bronze_config=bronze_config,
                                            clock=clock, **source_configs)

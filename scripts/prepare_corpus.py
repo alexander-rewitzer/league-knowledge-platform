@@ -5,7 +5,7 @@ from contextlib import ExitStack
 import json
 from pathlib import Path
 import sys
-from time import sleep
+from time import perf_counter, sleep
 
 ROOT = Path(__file__).resolve().parents[1]
 if __package__ in (None, ""):
@@ -14,6 +14,7 @@ if __package__ in (None, ""):
 import league_knowledge_platform as core
 from league_knowledge_platform import defaults
 from league_knowledge_platform.bronze import decode_bronze_artifact
+from league_knowledge_platform.gold_commit import _GoldWriterSession
 from league_knowledge_platform.run_lock import execution_guard
 
 
@@ -44,45 +45,66 @@ def main():
     gold = core.GoldConfig()
     index = core.RetrievalIndexConfig()
     profile = core.decode_embedding_profile(json.loads(args.embedding_profile.read_bytes()))
-    embedding = core.LocalSentenceTransformerEmbedding(args.embedding_model, profile)
+    embedding = core.LocalSentenceTransformerEmbedding(args.embedding_model.expanduser().resolve(), profile)
     configs = dict(silver_config=silver, segmentation_config=segmentation,
                    section_validation_config=validated, config=source)
     prepared = set()
     with execution_guard(index.path.with_suffix(".preparation")), ExitStack() as stack:
-        batch = tuple(_bronze_videos(bronze, prepared))
         selector = gold.root / "CURRENT.json"
-        if selector.exists() or selector.is_symlink():
-            core.load_gold_history(gold)
-        else:
+        if not selector.exists() and not selector.is_symlink():
             core.initialize_gold_integration_store(gold)
+        writer = _GoldWriterSession(gold)
+        writer.history()
         segmenter = stack.enter_context(core.DeepSeekSegmentationAdapter())
         extractor = stack.enter_context(core.DeepSeekExtractionAdapter())
         integrator = stack.enter_context(core.DeepSeekIntegrationAgent())
 
         def sync():
+            started = perf_counter()
             operation = core.synchronize_retrieval_index if index.path.exists() else core.rebuild_retrieval_index
             operation(embedding, gold_config=gold, index_config=index)
+            print(f"Index synchronized in {perf_counter() - started:.2f}s", flush=True)
 
         sync()
-        while True:
-            for path, video in batch:
-                core.clean_bronze_source(video, bronze_config=bronze, silver_config=silver)
-                core.segment_silver_source(video, capability=segmenter, bronze_config=bronze,
-                                           silver_config=silver, config=segmentation)
-                if core.prepare_extracted_source_knowledge(
-                    video, extraction_capability=extractor, bronze_config=bronze, **configs
-                ) is not None:
-                    result = core.integrate_source_knowledge(
-                        video, agent=integrator, gold_config=gold, bronze_config=bronze, **configs,
+        pending = 0
+        publishing = False
+        try:
+            while True:
+                integrated = {core.canonical_bronze_path(record.source_reference.source_id, bronze)
+                              for record in writer.history().integrations}
+                for path, video in _bronze_videos(bronze, prepared | integrated):
+                    started = perf_counter()
+                    core.clean_bronze_source(video, bronze_config=bronze, silver_config=silver)
+                    core.segment_silver_source(video, capability=segmenter, bronze_config=bronze,
+                                               silver_config=silver, config=segmentation)
+                    source_artifact = core.prepare_extracted_source_knowledge(
+                        video, extraction_capability=extractor, bronze_config=bronze, **configs,
                     )
-                    if not isinstance(result, core.NoUsefulGoldKnowledge) and not result.reused:
+                    print(f"Prepared {video} in {perf_counter() - started:.2f}s", flush=True)
+                    if source_artifact is not None:
+                        started = perf_counter()
+                        publishing = True
+                        result = core.integrate_source_knowledge(
+                            video, agent=integrator, gold_config=gold, bronze_config=bronze,
+                            _session=writer, **configs,
+                        )
+                        if not isinstance(result, core.NoUsefulGoldKnowledge) and not result.reused:
+                            pending += 1
+                        publishing = False
+                        print(f"Gold processed {video} in {perf_counter() - started:.2f}s", flush=True)
+                    prepared.add(path)
+                    if pending >= defaults.PREPARATION_INDEX_BATCH_SIZE:
+                        pending = 0
                         sync()
-                prepared.add(path)
-                print(f"Processed {video}", flush=True)
-            if not args.watch:
-                return
-            sleep(3)
-            batch = tuple(_bronze_videos(bronze, prepared))
+                if pending:
+                    pending = 0
+                    sync()
+                if not args.watch:
+                    return
+                sleep(3)
+        finally:
+            if pending or publishing:
+                sync()
 
 
 if __name__ == "__main__":
