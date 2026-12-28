@@ -10,7 +10,7 @@ from .gold_application import _versioned_candidate, document_layout
 from .gold_document_models import GoldConfig, GoldDocumentLayout, GoldEntity, GoldSnapshot, GoldTopic, GoldUnitPlacement, new_topic_id
 from .gold_documents import (decode_gold_document_pair, encode_gold_document_metadata, normalize_gold_structure,
                              render_gold_document, validate_document_transition, validate_gold_snapshot)
-from .gold_inspection import open_gold_inspection
+from .gold_inspection import GoldInspection, open_gold_inspection
 from .gold_integration_input import json_value
 from .gold_integration_models import IntegrationConfig, IntegrationOperationalError, require
 from .gold_models import (GoldContractError, GoldContractState, GoldDocumentVersion, GoldKnowledgeUnit,
@@ -219,7 +219,7 @@ def verify_bronze_lineage(source, bronze_config, silver_config=DEFAULT_SILVER_CO
 
 
 def prepare_blocks(video_id, load_source, *, bronze_config, agent=None, gold_config=GoldConfig(),
-                   integration_config=IntegrationConfig(), **source_configs):
+                   integration_config=IntegrationConfig(), _loaded_gold=None, **source_configs):
     phase, section_id = "INPUT", None
     try:
         require(type(integration_config) is IntegrationConfig, "CONFIGURATION")
@@ -229,7 +229,8 @@ def prepare_blocks(video_id, load_source, *, bronze_config, agent=None, gold_con
         if not source.item_ids:
             return NoUsefulGoldKnowledge(source.reference)
         phase = "INSPECTION"
-        inspection = open_gold_inspection(gold_config)
+        inspection = (open_gold_inspection(gold_config) if _loaded_gold is None
+                      else GoldInspection(gold_config, _loaded_gold=_loaded_gold))
         base = inspection._loaded.snapshot
         layouts = {d.document_id: document_layout(d) for d in base.documents}
         units = {u.knowledge_id: u for u in validate_gold_snapshot(base).units}

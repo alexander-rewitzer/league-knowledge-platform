@@ -14,6 +14,7 @@ from league_knowledge_platform import (
 )
 from league_knowledge_platform import defaults
 from league_knowledge_platform import gold_commit
+from league_knowledge_platform import gold_history
 from scripts import prepare_corpus
 from scripts.prepare_corpus import _bronze_videos
 from retrieval_fixtures import FakeEmbedding
@@ -115,6 +116,7 @@ class PrepareCorpusTests(unittest.TestCase):
                 patch.object(prepare_corpus.core, "DeepSeekExtractionAdapter", nullcontext),
                 patch.object(prepare_corpus.core, "DeepSeekIntegrationAgent", lambda: nullcontext(agent)),
                 patch.object(gold_commit, "read_selected_history", wraps=gold_commit.read_selected_history) as validate,
+                patch.object(gold_history, "read_selected_history", wraps=gold_history.read_selected_history) as other_reads,
                 patch.object(prepare_corpus.core, "synchronize_retrieval_index",
                              wraps=prepare_corpus.core.synchronize_retrieval_index) as sync,
             ):
@@ -131,6 +133,7 @@ class PrepareCorpusTests(unittest.TestCase):
                         prepare_corpus.main()
                 arguments.pop()
                 self.assertEqual(validate.call_count, 1)
+                self.assertEqual(other_reads.call_count, 1)  # Initial empty history publication only.
                 self.assertEqual(sync.call_count, 1)
                 snapshot = load_gold_snapshot(gold)
                 self.assertEqual(len(snapshot.snapshot.documents), 1)
@@ -144,3 +147,32 @@ class PrepareCorpusTests(unittest.TestCase):
                 self.assertEqual(validate.call_count, 2)
                 self.assertEqual(load_gold_history(gold), history)
                 self.assertEqual(len(agent.requests), 4)
+
+                fixture, _, bronze_path = source_workspace(root / "C", "C")
+                for key, destination in (
+                    ("silver_config", defaults.SILVER_ROOT),
+                    ("segmentation_config", defaults.SEGMENTATION_ROOT),
+                    ("section_validation_config", defaults.SECTION_KNOWLEDGE_ROOT),
+                    ("config", defaults.SOURCE_KNOWLEDGE_ROOT),
+                ):
+                    copytree(fixture[key].root, root / destination, dirs_exist_ok=True)
+                    fixture[key] = type(fixture[key])(root / destination)
+                external_path = canonical_bronze_path("C", bronze)
+
+                def external_commit(_interval):
+                    if external_path.exists():
+                        raise KeyboardInterrupt
+                    external_path.write_bytes(bronze_path.read_bytes())
+                    external = ScriptedBlocks(lambda q: [block("Keep an escape route.", q["items"][0]["id"])], [])
+                    prepare_corpus.core.integrate_source_knowledge(
+                        "C", agent=external, gold_config=gold, bronze_config=bronze, **fixture,
+                    )
+
+                arguments.append("--watch")
+                with patch.object(prepare_corpus, "sleep", side_effect=external_commit):
+                    with self.assertRaises(KeyboardInterrupt):
+                        prepare_corpus.main()
+                snapshot = load_gold_snapshot(gold)
+                self.assertEqual(len(load_gold_history(gold).integrations), 3)
+                self.assertEqual(open_retrieval_index(snapshot, embedding, index_config=index).snapshot_reference,
+                                 snapshot.reference)

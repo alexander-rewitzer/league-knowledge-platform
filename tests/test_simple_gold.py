@@ -160,6 +160,17 @@ class SimpleGoldTests(unittest.TestCase):
         self.assertEqual(session.history().integrations, (first.integration,))
 
         fresh = self.prepare("B", ScriptedBlocks(self.add("Second committed block."), []))
+        write = fs.write_exclusive
+
+        def write_corrupt_history(path, content):
+            write(path, b"damaged" if path.parent.name == "history" else content)
+
+        with patch.object(fs, "write_exclusive", side_effect=write_corrupt_history):
+            with self.assertRaises(core.GoldHistoryError) as caught:
+                _publish_prepared(fresh, _source_record, **kwargs)
+        self.assertEqual(caught.exception.code, "STAGED_HISTORY")
+        self.assertEqual(core.load_gold_history(self.gold), session.history())
+
         with patch.object(fs, "replace_selector", side_effect=OSError), self.assertRaises(core.GoldHistoryError):
             _publish_prepared(fresh, _source_record, **kwargs)
         self.assertEqual(core.load_gold_history(self.gold), session.history())

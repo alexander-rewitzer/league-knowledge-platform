@@ -59,20 +59,39 @@ def main():
         extractor = stack.enter_context(core.DeepSeekExtractionAdapter())
         integrator = stack.enter_context(core.DeepSeekIntegrationAgent())
 
+        pending = 0
+        last_synced = None
+        syncing = False
+
         def sync():
+            nonlocal pending, last_synced, syncing
             started = perf_counter()
+            syncing = True
             operation = core.synchronize_retrieval_index if index.path.exists() else core.rebuild_retrieval_index
-            operation(embedding, gold_config=gold, index_config=index)
+            result = operation(embedding, gold_config=gold, index_config=index, _load_gold=writer.load_snapshot)
+            last_synced = result.snapshot_reference
+            pending = 0
+            syncing = False
             print(f"Index synchronized in {perf_counter() - started:.2f}s", flush=True)
 
+        known_history = None
+        integrated = set()
+
+        def completed_paths():
+            nonlocal known_history, integrated
+            history = writer.history()
+            if history.reference != known_history:
+                integrated = {core.canonical_bronze_path(record.source_reference.source_id, bronze)
+                              for record in history.integrations}
+                known_history = history.reference
+            return integrated
+
         sync()
-        pending = 0
-        publishing = False
         try:
             while True:
-                integrated = {core.canonical_bronze_path(record.source_reference.source_id, bronze)
-                              for record in writer.history().integrations}
-                for path, video in _bronze_videos(bronze, prepared | integrated):
+                for path, video in _bronze_videos(bronze, prepared | completed_paths()):
+                    if path in completed_paths():
+                        continue
                     started = perf_counter()
                     core.clean_bronze_source(video, bronze_config=bronze, silver_config=silver)
                     core.segment_silver_source(video, capability=segmenter, bronze_config=bronze,
@@ -83,27 +102,23 @@ def main():
                     print(f"Prepared {video} in {perf_counter() - started:.2f}s", flush=True)
                     if source_artifact is not None:
                         started = perf_counter()
-                        publishing = True
                         result = core.integrate_source_knowledge(
                             video, agent=integrator, gold_config=gold, bronze_config=bronze,
                             _session=writer, **configs,
                         )
                         if not isinstance(result, core.NoUsefulGoldKnowledge) and not result.reused:
                             pending += 1
-                        publishing = False
                         print(f"Gold processed {video} in {perf_counter() - started:.2f}s", flush=True)
                     prepared.add(path)
                     if pending >= defaults.PREPARATION_INDEX_BATCH_SIZE:
-                        pending = 0
                         sync()
-                if pending:
-                    pending = 0
+                if writer.history().gold_reference != last_synced:
                     sync()
                 if not args.watch:
                     return
                 sleep(3)
         finally:
-            if pending or publishing:
+            if not syncing and writer.history().gold_reference != last_synced:
                 sync()
 
 

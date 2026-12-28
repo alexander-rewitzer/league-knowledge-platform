@@ -204,12 +204,12 @@ class RetrievalSyncResult:
     rebuilt: bool
 
 
-def _maintenance_input(capability, gold_config, index_config):
+def _maintenance_input(capability, gold_config, index_config, load_gold):
     config = _config(index_config)
     require(type(gold_config) is GoldConfig and not config.path.is_relative_to(gold_config.root), "INDEX_PATH")
     profile = check_capability(capability)
     try:
-        loaded = load_gold_snapshot(gold_config)  # Canonical/history validation is never bypassed.
+        loaded = load_gold(gold_config)
         projected = project_gold(loaded)
     except (ValueError, OSError): raise RetrievalIndexError("GOLD_INPUT") from None
     return config, profile, loaded, projected
@@ -232,10 +232,11 @@ def _recover_journal(config):
         if journal.exists(): journal.unlink()
 
 
-def rebuild_retrieval_index(embedding, *, gold_config=GoldConfig(), index_config=None):
+def rebuild_retrieval_index(embedding, *, gold_config=GoldConfig(), index_config=None, _load_gold=None):
     """Explicit initialization/recovery/profile replacement, never a query side effect."""
     with _errors():
-        config, profile, loaded, projected = _maintenance_input(embedding, gold_config, index_config)
+        config, profile, loaded, projected = _maintenance_input(embedding, gold_config, index_config,
+                                                               _load_gold or load_gold_snapshot)
         with fs.maintenance_guard(config.path):
             journal = config.path.with_name(config.path.name + "-journal")
             unrecoverable = False
@@ -287,10 +288,11 @@ def rebuild_retrieval_index(embedding, *, gold_config=GoldConfig(), index_config
                                    tuple(d.document_id for d in projected), (), True)
 
 
-def synchronize_retrieval_index(embedding, *, gold_config=GoldConfig(), index_config=None):
+def synchronize_retrieval_index(embedding, *, gold_config=GoldConfig(), index_config=None, _load_gold=None):
     """Incremental document replacement, with one atomic rows/ready-state commit."""
     with _errors():
-        config, profile, loaded, projected = _maintenance_input(embedding, gold_config, index_config)
+        config, profile, loaded, projected = _maintenance_input(embedding, gold_config, index_config,
+                                                               _load_gold or load_gold_snapshot)
         with fs.maintenance_guard(config.path):
             _recover_journal(config)
             meta, old_profile, old_reference, rows = _read_database(config.path, config)

@@ -38,6 +38,7 @@ class _GoldWriterSession:
         self.config = config
         self.selector = None
         self.view = None
+        self.loaded = None
 
     def history(self, selector=None, loaded=None):
         with history_errors():
@@ -48,14 +49,19 @@ class _GoldWriterSession:
                     selector, loaded = _read_selection(self.config)
                 self.view = read_selected_history(self.config, selector, loaded)
                 self.selector = selector
+                self.loaded = loaded
             return self.view
 
-    def accept(self, selector, reference, record):
+    def load_snapshot(self, config):
+        check(config == self.config, "SESSION_CONFIG")
+        self.history()
+        return self.loaded
+
+    def accept(self, selector, reference, record, snapshot):
         check(_read_selector(self.config) == selector, "POST_PUBLICATION_INTEGRITY")
-        node = fs.read_bytes(history_path(self.config, reference.commit_id))
-        check(sha256(node).hexdigest() == reference.sha256, "POST_PUBLICATION_INTEGRITY")
         self.view = replace(self.view, reference=reference, gold_reference=record.result_reference,
                             integrations=(*self.view.integrations, record))
+        self.loaded = LoadedGoldSnapshot(record.result_reference, snapshot)
         self.selector = selector
         return self.view
 
@@ -125,8 +131,9 @@ def _publish_prepared(result, record_builder, *, gold_config, clock, source_conf
         if result.would_change_gold:
             routes = {d.document_id: d.document_id
                       for d in result.candidate_snapshot.documents}
+            staging = {} if session is None else {"_loaded_gold": session.loaded}
             target = stage_gold_snapshot(result.candidate_snapshot, config=gold_config,
-                                         base=result.base_reference, routes=routes).reference
+                                         base=result.base_reference, routes=routes, **staging).reference
         with fs.publication_guard(gold_config.root):
             selector, loaded = _read_selection(gold_config)
             view = (session.history(selector, loaded) if session is not None
@@ -164,6 +171,9 @@ def _publish_prepared(result, record_builder, *, gold_config, clock, source_conf
             proposed = coordinated_selector(target, reference)
             if session is None:
                 read_selected_history(gold_config, proposed, LoadedGoldSnapshot(target, result.candidate_snapshot))
+            else:
+                stored = fs.read_bytes(history_path(gold_config, identity))
+                check(stored == content, "STAGED_HISTORY")
             check(_read_selector(gold_config) == selector, "COMMIT_SELECTION_CHANGED")
             try:
                 fs.replace_selector(gold_config.root, encode_history(proposed))
@@ -175,7 +185,7 @@ def _publish_prepared(result, record_builder, *, gold_config, clock, source_conf
                 if found is None or found.integration_id != record.integration_id:
                     raise GoldCommitError("COMMIT_PUBLICATION_FAILED") from None
                 return GoldCommitResult(found, confirmed.gold_reference, confirmed.reference, False)
-            confirmed = (session.accept(proposed, reference, record) if session is not None
+            confirmed = (session.accept(proposed, reference, record, result.candidate_snapshot) if session is not None
                          else load_gold_history(gold_config))
             check(confirmed.reference == reference and confirmed.get_integration(record.integration_id) == record,
                   "POST_PUBLICATION_INTEGRITY")
@@ -208,8 +218,12 @@ def integrate_source_knowledge(video_id, *, gold_config=GoldConfig(), bronze_con
         if prior is not None:
             return _reused(view, prior, source, gold_config, bronze_config=bronze_config,
                            silver_config=source_configs.get("silver_config", DEFAULT_SILVER_CONFIG))
+        if _session is not None:
+            preparation_configs = dict(source_configs, _loaded_gold=_session.loaded)
+        else:
+            preparation_configs = source_configs
         prepared = prepare_gold_integration(video_id, agent=agent, gold_config=gold_config, bronze_config=bronze_config,
-                                           integration_config=integration_config, **source_configs)
+                                           integration_config=integration_config, **preparation_configs)
         check(prepared.source_reference == source.reference, "SOURCE_CHANGED")
         if isinstance(prepared, NoUsefulGoldKnowledge):
             return prepared
