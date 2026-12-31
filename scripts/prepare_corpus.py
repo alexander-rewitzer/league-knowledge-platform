@@ -92,7 +92,8 @@ def main():
 
                 result = operation(embedding, gold_config=gold, index_config=index, load_gold=load_gold)
                 observed_integrations.update(identity for identity, _ in timing["integrations"])
-                timing["changed_documents"] = len(result.changed_documents)
+                timing.update(changed_documents=len(result.changed_documents),
+                              removed_documents=len(result.removed_documents), rebuilt=result.rebuilt)
             last_synced = result.snapshot_reference
             pending = 0
             syncing = False

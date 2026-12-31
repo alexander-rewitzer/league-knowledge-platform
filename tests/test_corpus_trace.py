@@ -1,5 +1,5 @@
 from contextlib import contextmanager, nullcontext
-from datetime import timedelta
+from datetime import datetime, timedelta
 import json
 from pathlib import Path
 import sys
@@ -8,7 +8,8 @@ import unittest
 from unittest.mock import patch
 
 from league_knowledge_platform import (
-    AcquisitionRunService, BronzeConfig, CandidateVideo, DiscoveryPage, GoldConfig, RetrievalIndexConfig,
+    AcquisitionRunService, BronzeConfig, CandidateVideo, CaptionProviderError, DiscoveryPage, GoldConfig,
+    RetrievalIndexConfig, TargetFailureKind, TranscriptFailureKind,
     load_gold_history, profile_document,
     initialize_run_repository, initialize_source_catalog,
 )
@@ -102,6 +103,10 @@ class CorpusTraceTests(unittest.TestCase):
                 interrupted = report(corpus, run.run_id)
                 self.assertEqual(interrupted["indexed_sources_as_observed"], 0)
                 self.assertEqual(interrupted["summary"]["outcomes_by_phase"]["index_sync"], {"interrupted": 1})
+                for target in interrupted["targets"]:
+                    self.assertIsNotNone(target["elapsed_seconds"]["gold_to_index_wait"])
+                    self.assertIsNone(target["elapsed_seconds"]["gold_to_successful_index_batch_wait"])
+                    self.assertIsNone(target["index_observed_at"])
                 with patch.object(prepare_corpus, "_synchronize_retrieval_index", wraps=synchronize) as retry:
                     prepare_corpus.main()
                     self.assertEqual(retry.call_count, 1)
@@ -130,7 +135,15 @@ class CorpusTraceTests(unittest.TestCase):
             for target in complete["targets"]:
                 self.assertEqual([event["outcome"] for event in target["trace"]
                                   if event["stage"] == "gold_commit"], ["committed"])
-                self.assertIsNone(target["elapsed_seconds"]["gold_to_index_wait"])
+                gold_finished = datetime.fromisoformat(next(
+                    event["finished_at"] for event in target["trace"] if event["stage"] == "gold_commit"
+                ))
+                first, catch_up = target["index_attempts"]
+                for key, batch in (("gold_to_index_wait", first), ("gold_to_successful_index_batch_wait", catch_up)):
+                    started = datetime.fromisoformat(batch["started_at"])
+                    self.assertEqual(target["elapsed_seconds"][key], round((started - gold_finished).total_seconds(), 6))
+                self.assertEqual(first["outcome"], "interrupted")
+                self.assertGreater(catch_up["changed_documents"], 0)
                 self.assertIsNotNone(target["elapsed_seconds"]["bronze_to_preparation_wait"])
                 self.assertEqual([event["stage"] for event in target["trace"]
                                   if event["stage"] in ("extraction", "source_artifact")],
@@ -140,6 +153,66 @@ class CorpusTraceTests(unittest.TestCase):
             one = report(corpus, run.run_id, "Ahri")
             self.assertEqual([row["champion_id"] for row in one["targets"]], ["Ahri"])
             self.assertEqual(one["summary"]["phases"]["gold_commit"]["count"], 1)
+
+            # A startup check can be the only available observation if older
+            # index trace entries were lost. It does not show when indexing ran.
+            check = [event for event in index_events if event["stage"] == "index_sync"][-1]
+            self.assertEqual(check["changed_documents"], 0)
+            self.assertFalse(check["rebuilt"])
+            without_index_history = [event for event in index_events if event["stage"] != "index_sync"]
+            (trace / "preparation.jsonl").write_text(
+                "".join(json.dumps(event) + "\n" for event in [*without_index_history, check]),
+                encoding="utf-8",
+            )
+            observed = report(corpus, run.run_id, "Ahri")["targets"][0]
+            self.assertEqual(observed["index_observed_at"], check["finished_at"])
+            self.assertIsNone(observed["elapsed_seconds"]["gold_to_index_wait"])
+            self.assertIsNone(observed["elapsed_seconds"]["gold_to_successful_index_batch_wait"])
+
+    def test_discovery_milestones_include_time_before_first_attempt_quota_pause(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            corpus = root / defaults.CORPUS_ROOT
+            trace = root / defaults.CORPUS_TRACE_ROOT / "acquisition.jsonl"
+            catalog = write_catalog(root / "catalog.json", champions=CHAMPIONS[:1])
+            runs = initialize_run_repository(root / defaults.ACQUISITION_RUN_PATH)
+            current = NOW
+            primary = Captions(failure=CaptionProviderError(
+                TranscriptFailureKind.RATE_LIMIT, retry_at_utc=NOW + timedelta(hours=1),
+            ))
+            fallback = Captions(failure=CaptionProviderError(
+                TranscriptFailureKind.QUOTA, retry_at_utc=NOW + timedelta(hours=2),
+            ))
+            service = AcquisitionRunService(
+                runs, discovery=Discovery(), caption_provider=primary, fallback_caption_provider=fallback,
+                selection_capability=Selection(),
+                catalog_reader=initialize_source_catalog(root / defaults.SOURCE_CATALOG_PATH),
+                bronze_config=BronzeConfig(root / defaults.BRONZE_ROOT), clock=lambda: current,
+            )
+            with capture(trace, "acquisition"), patch(
+                "league_knowledge_platform._corpus_trace._utc", side_effect=lambda: current.isoformat(),
+            ):
+                paused = service.start_new_run(catalog)
+                self.assertEqual(paused.caption_stop_reason, TargetFailureKind.QUOTA)
+                target, = runs.list_targets(paused.run_id)
+                self.assertIsNone(target.first_started_at_utc)
+                self.assertEqual(target.attempt_count, 0)
+                current += timedelta(hours=2)
+                primary.failure = None
+                fallback.failure = None
+                self.assertEqual(service.resume_run(paused.run_id).integrated, 1)
+
+            current += timedelta(minutes=5)
+            with preparation_worker(root, sources=1), patch(
+                "league_knowledge_platform._corpus_trace._utc", side_effect=lambda: current.isoformat(),
+            ):
+                prepare_corpus.main()
+
+            result = report(corpus, paused.run_id, "Ahri")["targets"][0]
+            self.assertEqual(result["first_started_at_utc"], (NOW + timedelta(hours=2)).isoformat())
+            self.assertEqual(result["elapsed_seconds"]["discovery_to_bronze_publication"], 7200)
+            self.assertEqual(result["elapsed_seconds"]["discovery_to_bronze"], 7200)
+            self.assertEqual(result["elapsed_seconds"]["discovery_to_index_observation"], 7500)
 
     def test_champion_timing_excludes_later_champion_and_whole_invocation(self):
         with tempfile.TemporaryDirectory() as directory:

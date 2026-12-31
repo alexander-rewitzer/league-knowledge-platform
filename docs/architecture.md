@@ -205,13 +205,16 @@ from the corpus checkout for one Champion, or omit `--champion` for the whole ru
 The report includes phase timings, provider operations, reported token usage,
 checkpoint reuse, and index coverage observed by the preparation worker.
 The provider counts describe application-visible requests. Adapter-internal
-network retries are outside that measurement. Startup index observations confirm
-coverage as of the check. Coverage requires the exact source reference to appear
-on a projected Gold unit. The report attributes index work through the traced
+network retries are outside that measurement. The report separates wait until
+the first index attempt from wait until a successful rebuild or document update.
+An unchanged startup check confirms coverage as of the observation. Coverage
+requires the exact source reference to appear on a projected Gold unit. The report attributes index work through the traced
 integration ID and shows other observations as coverage only. It stops counting
 index attempts for an integration at the first successful observation.
 A Champion-filtered report uses that target’s own elapsed timeline. Run totals
 count distinct indexed videos, while each target keeps its own coverage status.
+Discovery-to-milestone intervals start at the first observed discovery, including
+discovery before a quota pause. Older runs can use the persisted attempt start.
 Queue wait starts at observed Bronze publication. Historical stages and
 publication boundaries without telemetry remain unmeasured.
 

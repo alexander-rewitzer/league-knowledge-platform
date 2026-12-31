@@ -41,6 +41,17 @@ def _elapsed(start, finish):
     return round(elapsed, 6) if elapsed >= 0 else None
 
 
+def _index_batch_work(batch):
+    # A failed sync reached the selected Gold snapshot without confirming a write.
+    # An unchanged check only proves coverage as of its observation.
+    return batch["stage"] == "index_sync" and (
+        batch["outcome"] != "ok"
+        or batch.get("rebuilt", False)
+        or batch.get("changed_documents", 0) > 0
+        or batch.get("removed_documents", 0) > 0
+    )
+
+
 def _distribution(values):
     ordered = sorted(values)
     return {"count": len(ordered), "total_seconds": round(sum(ordered), 6),
@@ -156,21 +167,25 @@ def report(root, run_id, champion=None):
         silver = next((event for event in events if event["stage"] == "silver_cleaning"
                        and event.get("video_id") == source and event["outcome"] in ("created", "reused")), None)
         bronze_wait = _elapsed(bronze_available, first_preparation["started_at"]) if first_preparation else None
-        # Startup coverage confirms availability at observation time. An earlier
-        # process may already have published this snapshot before logging it.
-        index_wait = (_elapsed(commit["finished_at"], first_batch["started_at"])
-                      if commit and first_batch and not first_batch.get("startup") else None)
+        discovery_started = next((event["started_at"] for event in events if event["stage"] == "discovery_page"),
+                                 target["first_started_at_utc"])
+        first_index_work = next((batch for batch in index_attempts if _index_batch_work(batch)), None)
+        index_wait = (_elapsed(commit["finished_at"], first_index_work["started_at"])
+                      if commit and first_index_work else None)
+        successful_batch_wait = (_elapsed(commit["finished_at"], first_batch["started_at"])
+                                 if commit and first_batch and _index_batch_work(first_batch) else None)
         elapsed = {
-            "discovery_to_bronze": _elapsed(target["first_started_at_utc"], target["finished_at_utc"])
+            "discovery_to_bronze": _elapsed(discovery_started, target["finished_at_utc"])
             if target["status"] == "INTEGRATED" else None,
-            "discovery_to_bronze_publication": _elapsed(target["first_started_at_utc"], bronze_available),
+            "discovery_to_bronze_publication": _elapsed(discovery_started, bronze_available),
             "bronze_to_preparation_wait": bronze_wait,
             "bronze_to_silver": _elapsed(bronze_available, silver["finished_at"]) if silver else None,
             "silver_to_gold": _elapsed(silver["finished_at"], commit["finished_at"]) if silver and commit else None,
             "gold_to_index_wait": index_wait,
+            "gold_to_successful_index_batch_wait": successful_batch_wait,
             "gold_to_index_observation": _elapsed(commit["finished_at"], first_batch["finished_at"])
             if commit and first_batch else None,
-            "discovery_to_index_observation": _elapsed(target["first_started_at_utc"], first_batch["finished_at"])
+            "discovery_to_index_observation": _elapsed(discovery_started, first_batch["finished_at"])
             if first_batch else None,
         }
         for name, seconds in elapsed.items():
