@@ -92,7 +92,7 @@ def _rows(root, run_id, champion):
                            "FROM acquisition_runs WHERE run_id=?", (run_id,)).fetchone()
         targets = conn.execute(
             "SELECT champion_id,status,attempt_count,selected_video_id,failure_stage,failure_kind,"
-            "first_started_at_utc,finished_at_utc FROM acquisition_run_targets WHERE run_id=? "
+            "first_started_at_utc,updated_at_utc,finished_at_utc FROM acquisition_run_targets WHERE run_id=? "
             "AND (? IS NULL OR champion_id=?) ORDER BY ordinal", (run_id, champion, champion),
         ).fetchall()
     if run is None:
@@ -191,19 +191,33 @@ def report(root, run_id, champion=None):
     all_events.extend(used_batches.values())
     preparation_invocations = {event.get("invocation_id") for event in all_events if event["worker"] == "preparation"}
     all_events.extend(startup for identity, startup in startups.items() if identity in preparation_invocations)
-    acquisition_invocations = {event.get("invocation_id") for event in all_events
-                               if event["worker"] == "acquisition"}
-    activity = [event for event in invocations if event.get("invocation_id") in acquisition_invocations]
-    last_activity = max([run["updated_at_utc"], *(event["finished_at"] for event in all_events + activity)])
+    activity_ends = [event["finished_at"] for event in all_events]
     if champion is None:
+        acquisition_invocations = {event.get("invocation_id") for event in all_events
+                                   if event["worker"] == "acquisition"}
+        activity_ends.extend(event["finished_at"] for event in invocations
+                             if event.get("invocation_id") in acquisition_invocations)
+        activity_ends.append(run["updated_at_utc"])
+        elapsed_start = run["started_at_utc"]
         all_events.extend(invocations)
         observed_at.extend(event["finished_at"] for event in invocations)
-    last_observed = max([last_activity, *observed_at])
+    else:
+        target = targets[0]
+        attempt_starts = [event["started_at"] for event in target["trace"] if event["worker"] == "acquisition"]
+        if target["first_started_at_utc"] is not None:
+            attempt_starts.append(target["first_started_at_utc"])
+            activity_ends.append(target["updated_at_utc"])
+        elapsed_start = min(attempt_starts, default=None)
+    last_activity = max(activity_ends, default=None)
+    if last_activity is not None:
+        observed_at.append(last_activity)
+    last_observed = max(observed_at, default=None)
+    indexed_videos = {target["selected_video_id"] for target in targets if target["indexed_as_observed"]}
     return {"run": run, "champion_filter": champion, "last_observed_at": last_observed,
-            "last_attributable_activity_at": last_activity,
-            "elapsed_to_last_activity_seconds": _elapsed(run["started_at_utc"], last_activity),
-            "elapsed_to_last_observation_seconds": _elapsed(run["started_at_utc"], last_observed),
-            "indexed_sources_as_observed": sum(target["indexed_as_observed"] for target in targets),
+            "last_attributable_activity_at": last_activity, "elapsed_started_at": elapsed_start,
+            "elapsed_to_last_activity_seconds": _elapsed(elapsed_start, last_activity),
+            "elapsed_to_last_observation_seconds": _elapsed(elapsed_start, last_observed),
+            "indexed_sources_as_observed": len(indexed_videos),
             "acquisition_status_counts": dict(Counter(target["status"] for target in targets)),
             "acquisition_invocations": invocations if champion is None else [],
             "preparation_startups": [startup for identity, startup in startups.items()

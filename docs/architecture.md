@@ -210,6 +210,8 @@ coverage as of the check. Coverage requires the exact source reference to appear
 on a projected Gold unit. The report attributes index work through the traced
 integration ID and shows other observations as coverage only. It stops counting
 index attempts for an integration at the first successful observation.
+A Champion-filtered report uses that target’s own elapsed timeline. Run totals
+count distinct indexed videos, while each target keeps its own coverage status.
 Queue wait starts at observed Bronze publication. Historical stages and
 publication boundaries without telemetry remain unmeasured.
 

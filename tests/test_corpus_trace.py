@@ -1,4 +1,5 @@
-from contextlib import nullcontext
+from contextlib import contextmanager, nullcontext
+from datetime import timedelta
 import json
 from pathlib import Path
 import sys
@@ -7,7 +8,8 @@ import unittest
 from unittest.mock import patch
 
 from league_knowledge_platform import (
-    AcquisitionRunService, BronzeConfig, GoldConfig, RetrievalIndexConfig, profile_document,
+    AcquisitionRunService, BronzeConfig, CandidateVideo, DiscoveryPage, GoldConfig, RetrievalIndexConfig,
+    load_gold_history, profile_document,
     initialize_run_repository, initialize_source_catalog,
 )
 from league_knowledge_platform import _deepseek_json, defaults
@@ -15,13 +17,36 @@ from league_knowledge_platform._corpus_trace import capture, scope, step
 from scripts import prepare_corpus
 from scripts.report_corpus_trace import _events, report
 from retrieval_fixtures import FakeEmbedding
-from run_fixtures import CHAMPIONS, Captions, Discovery, Selection, write_catalog
+from run_fixtures import CHAMPIONS, NOW, Captions, Discovery, Selection, write_catalog
 from section_validation_fixtures import FakeExtractor, response
 from segmentation_http_fixtures import FakeSegmentation, proposal
 from selection_http_fixtures import SelectionHTTPAdapter, envelope, requests
 from test_simple_gold import ScriptedBlocks, block
 from legacy_gold_integration import integrate_source_knowledge
 from source_audit_fixtures import FakeValidator, validator_evaluation, workspace
+
+
+@contextmanager
+def preparation_worker(root, sources):
+    embedding = FakeEmbedding()
+    profile = root / "profile.json"
+    profile.write_text(json.dumps(profile_document(embedding.profile)), encoding="utf-8")
+    arguments = ["prepare_corpus", "--embedding-model", str(root), "--embedding-profile", str(profile)]
+    segmenter = FakeSegmentation([proposal((0, 0, "CONTENT"))] * sources)
+    extractor = FakeExtractor([response("Use the opening.", spans=((0, 0),))] * sources)
+    agent = ScriptedBlocks(*[lambda q: [block("Use the opening.", q["items"][0]["id"])]] * sources)
+    with (
+        patch.object(sys, "argv", arguments),
+        patch.object(prepare_corpus, "ROOT", root),
+        patch.object(prepare_corpus.core, "GoldConfig", return_value=GoldConfig(root / defaults.GOLD_ROOT)),
+        patch.object(prepare_corpus.core, "RetrievalIndexConfig",
+                     return_value=RetrievalIndexConfig(root / defaults.RETRIEVAL_INDEX_PATH)),
+        patch.object(prepare_corpus.core, "LocalSentenceTransformerEmbedding", return_value=embedding),
+        patch.object(prepare_corpus.core, "DeepSeekSegmentationAdapter", lambda: nullcontext(segmenter)),
+        patch.object(prepare_corpus.core, "DeepSeekExtractionAdapter", lambda: nullcontext(extractor)),
+        patch.object(prepare_corpus.core, "DeepSeekIntegrationAgent", lambda: nullcontext(agent)),
+    ):
+        yield
 
 
 class CorpusTraceTests(unittest.TestCase):
@@ -64,30 +89,13 @@ class CorpusTraceTests(unittest.TestCase):
             legacy = integrate_source_knowledge("A", gold_config=gold, **empty)
             self.assertEqual(legacy.integration.outcome, "NO_SOURCE_KNOWLEDGE")
 
-            embedding = FakeEmbedding()
-            profile = root / "profile.json"
-            profile.write_text(json.dumps(profile_document(embedding.profile)), encoding="utf-8")
-            arguments = ["prepare_corpus", "--embedding-model", str(root), "--embedding-profile", str(profile)]
-            segmenter = FakeSegmentation([proposal((0, 0, "CONTENT"))] * 2)
-            extractor = FakeExtractor([response("Use the opening.", spans=((0, 0),))] * 2)
-            agent = ScriptedBlocks(*[lambda q: [block("Use the opening.", q["items"][0]["id"])]] * 2)
             synchronize = prepare_corpus._synchronize_retrieval_index
 
             def interrupt_first_batch(embedding, *, gold_config, index_config, load_gold):
                 load_gold(gold_config)
                 raise KeyboardInterrupt
 
-            with (
-                patch.object(sys, "argv", arguments),
-                patch.object(prepare_corpus, "ROOT", root),
-                patch.object(prepare_corpus.core, "GoldConfig", return_value=GoldConfig(root / defaults.GOLD_ROOT)),
-                patch.object(prepare_corpus.core, "RetrievalIndexConfig",
-                             return_value=RetrievalIndexConfig(root / defaults.RETRIEVAL_INDEX_PATH)),
-                patch.object(prepare_corpus.core, "LocalSentenceTransformerEmbedding", return_value=embedding),
-                patch.object(prepare_corpus.core, "DeepSeekSegmentationAdapter", lambda: nullcontext(segmenter)),
-                patch.object(prepare_corpus.core, "DeepSeekExtractionAdapter", lambda: nullcontext(extractor)),
-                patch.object(prepare_corpus.core, "DeepSeekIntegrationAgent", lambda: nullcontext(agent)),
-            ):
+            with preparation_worker(root, sources=2):
                 with patch.object(prepare_corpus, "_synchronize_retrieval_index", interrupt_first_batch):
                     with self.assertRaises(KeyboardInterrupt):
                         prepare_corpus.main()
@@ -132,6 +140,79 @@ class CorpusTraceTests(unittest.TestCase):
             one = report(corpus, run.run_id, "Ahri")
             self.assertEqual([row["champion_id"] for row in one["targets"]], ["Ahri"])
             self.assertEqual(one["summary"]["phases"]["gold_commit"]["count"], 1)
+
+    def test_champion_timing_excludes_later_champion_and_whole_invocation(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            corpus = root / defaults.CORPUS_ROOT
+            trace = root / defaults.CORPUS_TRACE_ROOT / "acquisition.jsonl"
+            catalog = write_catalog(root / "catalog.json", champions=CHAMPIONS[:2])
+            current = NOW
+
+            def advance(target):
+                nonlocal current
+                current = NOW + (timedelta(minutes=1) if target.id == "Ahri" else timedelta(hours=1))
+
+            service = AcquisitionRunService(
+                initialize_run_repository(root / defaults.ACQUISITION_RUN_PATH),
+                discovery=Discovery(hook=advance), caption_provider=Captions(), selection_capability=Selection(),
+                catalog_reader=initialize_source_catalog(root / defaults.SOURCE_CATALOG_PATH),
+                bronze_config=BronzeConfig(root / defaults.BRONZE_ROOT), clock=lambda: current,
+            )
+            with capture(trace, "acquisition"), patch(
+                "league_knowledge_platform._corpus_trace._utc", side_effect=lambda: current.isoformat(),
+            ):
+                run = service.start_new_run(catalog)
+            early = report(corpus, run.run_id, "Ahri")
+            late = report(corpus, run.run_id, "Aatrox")
+            whole = report(corpus, run.run_id)
+            self.assertEqual(early["last_attributable_activity_at"], (NOW + timedelta(minutes=1)).isoformat())
+            self.assertEqual(early["elapsed_to_last_activity_seconds"], 60)
+            self.assertEqual(early["elapsed_to_last_observation_seconds"], 60)
+            self.assertEqual(late["elapsed_started_at"], (NOW + timedelta(minutes=1)).isoformat())
+            self.assertEqual(late["elapsed_to_last_activity_seconds"], 3540)
+            self.assertEqual(whole["elapsed_to_last_activity_seconds"], 3600)
+
+    def test_indexed_total_counts_shared_video_once_after_registration_recovery(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            corpus = root / defaults.CORPUS_ROOT
+            trace = root / defaults.CORPUS_TRACE_ROOT / "acquisition.jsonl"
+            catalog = write_catalog(root / "catalog.json", champions=CHAMPIONS[:2])
+            source_catalog = initialize_source_catalog(root / defaults.SOURCE_CATALOG_PATH)
+            original_register = type(source_catalog).register_integrated
+            first_registration = True
+
+            def register_after_interruption(store, video):
+                nonlocal first_registration
+                if first_registration:
+                    first_registration = False
+                    raise OSError("synthetic registration interruption")
+                return original_register(store, video)
+
+            pages = {champion["id"]: [DiscoveryPage(champion["id"], (
+                CandidateVideo(champion["id"], "SharedVideo", "Guide", "Fixture", NOW, 1000, 600),
+            ), None, True)] for champion in CHAMPIONS[:2]}
+            service = AcquisitionRunService(
+                initialize_run_repository(root / defaults.ACQUISITION_RUN_PATH),
+                discovery=Discovery(pages), caption_provider=Captions(), selection_capability=Selection(),
+                catalog_reader=source_catalog, bronze_config=BronzeConfig(root / defaults.BRONZE_ROOT),
+            )
+            with capture(trace, "acquisition"), patch.object(
+                type(source_catalog), "register_integrated", register_after_interruption,
+            ):
+                run = service.start_new_run(catalog)
+                self.assertEqual(run.integrated, 1)
+                resumed = service.resume_run(run.run_id)
+                self.assertEqual(resumed.integrated, 2)
+            with preparation_worker(root, sources=1):
+                prepare_corpus.main()
+            history = load_gold_history(GoldConfig(root / defaults.GOLD_ROOT))
+            self.assertEqual([record.source_reference.source_id for record in history.integrations], ["SharedVideo"])
+            result = report(corpus, run.run_id)
+            self.assertEqual([row["selected_video_id"] for row in result["targets"]], ["SharedVideo", "SharedVideo"])
+            self.assertTrue(all(row["indexed_as_observed"] for row in result["targets"]))
+            self.assertEqual(result["indexed_sources_as_observed"], 1)
 
     @unittest.skipIf(requests is None, "requests is not installed")
     def test_http_usage_is_captured_before_invalid_model_output_and_only_as_scalars(self):
