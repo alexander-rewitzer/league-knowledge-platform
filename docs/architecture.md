@@ -206,7 +206,8 @@ The report includes phase timings, provider operations, reported token usage,
 checkpoint reuse, and index coverage observed by the preparation worker.
 The provider counts describe application-visible requests. Adapter-internal
 network retries are outside that measurement. Startup index observations confirm
-coverage as of the check. The report attributes index work through the traced
+coverage as of the check. Coverage requires the exact source reference to appear
+on a projected Gold unit. The report attributes index work through the traced
 integration ID and shows other observations as coverage only. It stops counting
 index attempts for an integration at the first successful observation.
 Queue wait starts at observed Bronze publication. Historical stages and

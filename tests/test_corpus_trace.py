@@ -20,6 +20,8 @@ from section_validation_fixtures import FakeExtractor, response
 from segmentation_http_fixtures import FakeSegmentation, proposal
 from selection_http_fixtures import SelectionHTTPAdapter, envelope, requests
 from test_simple_gold import ScriptedBlocks, block
+from legacy_gold_integration import integrate_source_knowledge
+from source_audit_fixtures import FakeValidator, validator_evaluation, workspace
 
 
 class CorpusTraceTests(unittest.TestCase):
@@ -52,6 +54,15 @@ class CorpusTraceTests(unittest.TestCase):
             self.assertEqual(waiting["acquisition_status_counts"], {"FAILED": 1, "INTEGRATED": 1})
             self.assertEqual([row["outcome"] for row in waiting["targets"][0]["trace"]
                               if row["stage"] == "bronze_publication"], ["ok"])
+
+            gold = GoldConfig(root / defaults.GOLD_ROOT)
+            prepare_corpus.core.initialize_gold_integration_store(gold)
+            empty, _ = workspace(root / "legacy-empty", empty=True)
+            prepare_corpus.core.process_source_knowledge(
+                "A", validator_capability=FakeValidator([validator_evaluation()]), **empty,
+            )
+            legacy = integrate_source_knowledge("A", gold_config=gold, **empty)
+            self.assertEqual(legacy.integration.outcome, "NO_SOURCE_KNOWLEDGE")
 
             embedding = FakeEmbedding()
             profile = root / "profile.json"
@@ -87,8 +98,13 @@ class CorpusTraceTests(unittest.TestCase):
                     prepare_corpus.main()
                     self.assertEqual(retry.call_count, 1)
                 prepare_corpus.main()  # A later no-op startup cannot inflate this run.
+            index_events = list(_events(trace / "preparation.jsonl"))
+            self.assertFalse(any((legacy.integration.integration_id, "A") == tuple(pair)
+                                 for event in index_events for pair in event.get("integrations", ())))
             before = report(corpus, run.run_id)
             self.assertEqual(len(before["preparation_startups"]), 2)
+            unrelated_startup = [event for event in index_events if event["stage"] == "gold_startup"][-1]
+            self.assertLess(before["last_attributable_activity_at"], unrelated_startup["started_at"])
             with capture(trace / "acquisition.jsonl", "acquisition"):
                 second = service.start_new_run(catalog)
             other = report(corpus, second.run_id, "Ahri")
@@ -124,22 +140,33 @@ class CorpusTraceTests(unittest.TestCase):
             exchange = envelope({"private": "do not log"}, finish="length")
             exchange["usage"] = {"prompt_tokens": 40, "completion_tokens": 12,
                                  "prompt_cache_hit_tokens": True, "private": "do not log"}
-            adapter = SelectionHTTPAdapter([(200, exchange)])
+            success = envelope({"private": "do not log"}, model=None, usage={"prompt_tokens": 0})
+            adapter = SelectionHTTPAdapter([(429, {}), (200, exchange), (200, success)])
             session = requests.Session()
             session.mount("https://", adapter)
-            with capture(path, "preparation"), scope(video_id="sample"):
-                with self.assertRaises(RuntimeError), step("extraction"):
-                    _deepseek_json.complete_json(
-                        session, "https://api.deepseek.com/chat/completions", {"private": "do not log"}, "fixture-secret", 1,
-                        read=lambda response: response.content, on_http_failure=lambda *_: None,
-                        error=lambda kind, _: RuntimeError(kind),
-                    )
-            events = list(_events(path))
-            self.assertEqual([event["stage"] for event in events], ["llm_request", "extraction"])
-            usage = events[0]
-            self.assertEqual((usage["parent_stage"], usage["input_tokens"], usage["output_tokens"], usage["outcome"]),
-                             ("extraction", 40, 12, "error"))
-            self.assertNotIn("cached_input_tokens", usage)
+            def send():
+                def fail_http(*_):
+                    raise RuntimeError("http error")
+                return _deepseek_json.complete_json(
+                    session, "https://api.deepseek.com/chat/completions",
+                    {"model": "fixture-model", "private": "do not log"}, "fixture-secret", 1,
+                    read=lambda response: response.content, on_http_failure=fail_http,
+                    error=lambda kind, _: RuntimeError(kind),
+                )
+
+            with capture(path, "preparation"), scope(video_id="sample"), step("extraction"):
+                with self.assertRaises(RuntimeError):
+                    send()
+                with self.assertRaises(RuntimeError):
+                    send()
+                send()
+            calls = [event for event in _events(path) if event["stage"] == "llm_request"]
+            self.assertEqual([(event["parent_stage"], event["model"], event["outcome"]) for event in calls],
+                             [("extraction", "fixture-model", outcome) for outcome in ("error", "error", "ok")])
+            self.assertNotIn("input_tokens", calls[0])
+            self.assertEqual((calls[1]["input_tokens"], calls[1]["output_tokens"], calls[2]["input_tokens"]),
+                             (40, 12, 0))
+            self.assertNotIn("cached_input_tokens", calls[1])
             logs = path.read_text(encoding="utf-8")
             for private in ("do not log", "fixture-secret"):
                 self.assertNotIn(private, logs)

@@ -81,9 +81,13 @@ def main():
                 def load_gold(config):
                     loaded = writer.load_snapshot(config)
                     timing["gold_manifest"] = loaded.reference.manifest_sha256
+                    # Active document units are the units projected into this index.
+                    represented_sources = {ref.source_knowledge_artifact for doc in loaded.snapshot.documents
+                                           for unit in doc.units for ref in unit.provenance}
                     timing["integrations"] = [(record.integration_id, record.source_reference.source_id)
                                               for record in writer.view.integrations
-                                              if record.integration_id not in observed_integrations]
+                                              if record.integration_id not in observed_integrations
+                                              and record.source_reference in represented_sources]
                     return loaded
 
                 result = operation(embedding, gold_config=gold, index_config=index, load_gold=load_gold)

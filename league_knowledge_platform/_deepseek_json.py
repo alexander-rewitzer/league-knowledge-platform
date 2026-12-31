@@ -69,6 +69,7 @@ def complete_json(session, url, body, api_key, timeout, *, read, on_http_failure
                               on_http_failure=on_http_failure, error=error, length_kind=length_kind,
                               detailed_errors=detailed_errors, on_metadata=on_metadata)
     with trace.step("llm_request", provider="deepseek") as timing:
+        trace.model_usage(timing, body.get("model"), None)
         def collect_metadata(model, usage):
             trace.model_usage(timing, model, usage)
             if on_metadata is not None:

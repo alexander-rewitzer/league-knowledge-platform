@@ -128,6 +128,7 @@ def report(root, run_id, champion=None):
     all_events = []
     used_batches = {}
     intervals = defaultdict(list)
+    observed_at = []
     for target in targets:
         events = sorted(by_champion[target["champion_id"]], key=lambda event: event["started_at"])
         source = target["selected_video_id"]
@@ -146,6 +147,8 @@ def report(root, run_id, champion=None):
                 first_batch = batch
                 break
         observed = first_batch or observed_videos.get(source)
+        if observed:
+            observed_at.append(observed["finished_at"])
         first_preparation = next(iter(preparation), None)
         publication = next((event for event in events if event["stage"] == "bronze_publication"
                             and event.get("video_id") == source and event["outcome"] == "ok"), None)
@@ -188,10 +191,17 @@ def report(root, run_id, champion=None):
     all_events.extend(used_batches.values())
     preparation_invocations = {event.get("invocation_id") for event in all_events if event["worker"] == "preparation"}
     all_events.extend(startup for identity, startup in startups.items() if identity in preparation_invocations)
-    last_observed = max([run["updated_at_utc"], *(event["finished_at"] for event in all_events)])
+    acquisition_invocations = {event.get("invocation_id") for event in all_events
+                               if event["worker"] == "acquisition"}
+    activity = [event for event in invocations if event.get("invocation_id") in acquisition_invocations]
+    last_activity = max([run["updated_at_utc"], *(event["finished_at"] for event in all_events + activity)])
     if champion is None:
         all_events.extend(invocations)
+        observed_at.extend(event["finished_at"] for event in invocations)
+    last_observed = max([last_activity, *observed_at])
     return {"run": run, "champion_filter": champion, "last_observed_at": last_observed,
+            "last_attributable_activity_at": last_activity,
+            "elapsed_to_last_activity_seconds": _elapsed(run["started_at_utc"], last_activity),
             "elapsed_to_last_observation_seconds": _elapsed(run["started_at_utc"], last_observed),
             "indexed_sources_as_observed": sum(target["indexed_as_observed"] for target in targets),
             "acquisition_status_counts": dict(Counter(target["status"] for target in targets)),
