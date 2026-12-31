@@ -14,23 +14,25 @@ if __package__ in (None, ""):
 
 import league_knowledge_platform as core
 from league_knowledge_platform import defaults
+from league_knowledge_platform import _corpus_trace as trace
 from league_knowledge_platform.bronze import decode_bronze_artifact
 from league_knowledge_platform.gold_commit import _GoldWriterSession
 from league_knowledge_platform.retrieval_index import _rebuild_retrieval_index, _synchronize_retrieval_index
 from league_knowledge_platform.run_lock import execution_guard
 
 
-def _bronze_videos(bronze, prepared):
+def _bronze_videos(bronze, prepared, *, include_acquisition=False):
     """Read only final canonical files, never the producer's staging files."""
     for path in sorted((Path(bronze.root) / "youtube").glob("id-*.json")):
         if path in prepared:
             continue
         if path.is_symlink() or not path.is_file():
             raise ValueError(f"Invalid Bronze file: {path.name}")
-        video = decode_bronze_artifact(path.read_bytes())["source"]["video_id"]
+        artifact = decode_bronze_artifact(path.read_bytes())
+        video = artifact["source"]["video_id"]
         if path != core.canonical_bronze_path(video, bronze):
             raise ValueError(f"Invalid Bronze path for {video}")
-        yield path, video
+        yield (path, video, artifact["acquisition"]) if include_acquisition else (path, video)
 
 
 def main():
@@ -51,12 +53,14 @@ def main():
     configs = dict(silver_config=silver, segmentation_config=segmentation,
                    section_validation_config=validated, config=source)
     prepared = set()
-    with execution_guard(index.path.with_suffix(".preparation")), ExitStack() as stack:
-        selector = gold.root / "CURRENT.json"
-        if not selector.exists() and not selector.is_symlink():
-            core.initialize_gold_integration_store(gold)
-        writer = _GoldWriterSession(gold)
-        writer.history()
+    with (execution_guard(index.path.with_suffix(".preparation")), ExitStack() as stack,
+          trace.capture(ROOT / defaults.CORPUS_TRACE_ROOT / "preparation.jsonl", "preparation")):
+        with trace.step("gold_startup"):
+            selector = gold.root / "CURRENT.json"
+            if not selector.exists() and not selector.is_symlink():
+                core.initialize_gold_integration_store(gold)
+            writer = _GoldWriterSession(gold)
+            writer.history()
         segmenter = stack.enter_context(core.DeepSeekSegmentationAdapter())
         extractor = stack.enter_context(core.DeepSeekExtractionAdapter())
         integrator = stack.enter_context(core.DeepSeekIntegrationAgent())
@@ -64,13 +68,25 @@ def main():
         pending = 0
         last_synced = None
         syncing = False
+        observed_integrations = set()
 
         def sync():
             nonlocal pending, last_synced, syncing
             started = perf_counter()
             syncing = True
             operation = _synchronize_retrieval_index if index.path.exists() else _rebuild_retrieval_index
-            result = operation(embedding, gold_config=gold, index_config=index, load_gold=writer.load_snapshot)
+            with trace.step("index_sync", pending_commits=pending, startup=last_synced is None) as timing:
+                def load_gold(config):
+                    loaded = writer.load_snapshot(config)
+                    timing["gold_manifest"] = loaded.reference.manifest_sha256
+                    timing["integrations"] = [(record.integration_id, record.source_reference.source_id)
+                                              for record in writer.view.integrations
+                                              if record.integration_id not in observed_integrations]
+                    return loaded
+
+                result = operation(embedding, gold_config=gold, index_config=index, load_gold=load_gold)
+                observed_integrations.update(identity for identity, _ in timing["integrations"])
+                timing["changed_documents"] = len(result.changed_documents)
             last_synced = result.snapshot_reference
             pending = 0
             syncing = False
@@ -94,23 +110,48 @@ def main():
         sync()
         try:
             while True:
-                for path, video in _bronze_videos(bronze, prepared | completed_paths()):
+                queue = _bronze_videos(bronze, prepared | completed_paths(), include_acquisition=True)
+                for path, video, acquisition in queue:
                     if path in completed_paths():
                         continue
                     started = perf_counter()
-                    core.clean_bronze_source(video, bronze_config=bronze, silver_config=silver)
-                    core.segment_silver_source(video, capability=segmenter, bronze_config=bronze,
-                                               silver_config=silver, config=segmentation)
-                    source_artifact = core.prepare_extracted_source_knowledge(
-                        video, extraction_capability=extractor, bronze_config=bronze, **configs,
-                    )
-                    print(f"Prepared {video} in {perf_counter() - started:.2f}s", flush=True)
-                    if source_artifact is not None:
-                        started = perf_counter()
-                        result = writer.integrate(video, agent=integrator, bronze_config=bronze, **configs)
-                        if not isinstance(result, core.NoUsefulGoldKnowledge) and not result.reused:
-                            pending += 1
-                        print(f"Gold processed {video} in {perf_counter() - started:.2f}s", flush=True)
+                    with trace.scope(run_id=acquisition["run_id"], champion_id=acquisition["target_id"],
+                                     video_id=video, bronze_created_at=acquisition["bronze_created_at_utc"]):
+                        with trace.step("preparation_video") as timing:
+                            with trace.step("silver_cleaning") as cleaning:
+                                cleaned = core.clean_bronze_source(video, bronze_config=bronze, silver_config=silver)
+                                cleaning["outcome"] = "created" if cleaned.created else "reused"
+                            with trace.step("segmentation") as segmentation_trace:
+                                segmented = core.segment_silver_source(video, capability=segmenter, bronze_config=bronze,
+                                                                       silver_config=silver, config=segmentation)
+                                segmentation_trace.update(outcome=segmented.outcome.value,
+                                                          reused=not segmented.created)
+                            with trace.step("extraction") as extraction_trace:
+                                source_artifact = core.prepare_extracted_source_knowledge(
+                                    video, extraction_capability=extractor, bronze_config=bronze, **configs,
+                                )
+                                extraction_trace["outcome"] = ("no_segmentable_content" if source_artifact is None
+                                                               else "created" if source_artifact.created else "reused")
+                            print(f"Prepared {video} in {perf_counter() - started:.2f}s", flush=True)
+                            if source_artifact is None:
+                                timing["outcome"] = "no_segmentable_content"
+                            else:
+                                started = perf_counter()
+                                result = writer.integrate(video, agent=integrator, bronze_config=bronze, **configs)
+                                if isinstance(result, core.NoUsefulGoldKnowledge):
+                                    timing["outcome"] = "no_useful_knowledge"
+                                else:
+                                    timing.update(integration_id=result.integration.integration_id,
+                                                  outcome="reused" if result.reused else "committed")
+                                    if not result.reused:
+                                        pending += 1
+                                        if result.gold_reference == last_synced:
+                                            # History-only success keeps the indexed Gold snapshot.
+                                            association = (result.integration.integration_id, video)
+                                            with trace.step("index_ready", integrations=[association],
+                                                            gold_manifest=last_synced.manifest_sha256):
+                                                observed_integrations.add(association[0])
+                                print(f"Gold processed {video} in {perf_counter() - started:.2f}s", flush=True)
                     prepared.add(path)
                     if pending >= defaults.PREPARATION_INDEX_BATCH_SIZE:
                         sync()

@@ -16,6 +16,8 @@ from league_knowledge_platform import (
     initialize_run_repository, initialize_source_catalog, load_catalog,
 )
 from league_knowledge_platform.source_selection import select_source
+from league_knowledge_platform._corpus_trace import capture
+from scripts.report_corpus_trace import _events
 from run_fixtures import CHAMPIONS, NOW, Captions, Discovery, Selection, write_catalog
 from test_transcripts import FakeProvider, track
 
@@ -132,7 +134,17 @@ class AcquisitionRunTests(unittest.TestCase):
         })
         fallback = Captions(failure=CaptionProviderError(TranscriptFailureKind.QUOTA, retry_at_utc=fallback_retry))
         service = self.service(caption_provider=primary, fallback_caption_provider=fallback)
-        summary = service.resume_run(run_id)
+        log = self.root / "trace.jsonl"
+        with capture(log, "acquisition"):
+            summary = service.resume_run(run_id)
+        aatrox_trace = [event for event in _events(log) if event.get("champion_id") == "Aatrox"]
+        self.assertEqual([(event["provider"], event["error"]) for event in aatrox_trace
+                          if event["stage"] == "caption_video"],
+                         [("FakeProvider", "rate_limit"), ("Captions", "quota")])
+        self.assertEqual([event["reason"] for event in aatrox_trace if event["stage"] == "caption_fallback"],
+                         ["rate_limit"])
+        self.assertEqual([(event["attempt"], event["outcome"], event["reason"]) for event in aatrox_trace
+                          if event["stage"] == "acquisition_attempt"], [(3, "paused", "QUOTA")])
         self.assertEqual((summary.status, summary.integrated, summary.caption_stop_reason),
                          (RunStatus.RESUMABLE, 1, TargetFailureKind.QUOTA))
         ahri, aatrox, anivia = self.repository.list_targets(run_id)

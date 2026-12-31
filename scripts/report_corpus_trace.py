@@ -1,0 +1,196 @@
+"""Report local corpus timings and provider usage for one acquisition run."""
+
+import argparse
+from collections import Counter, defaultdict
+from contextlib import closing
+from datetime import datetime
+import json
+from math import ceil
+from pathlib import Path
+import sqlite3
+import sys
+
+if __package__ in (None, ""):
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from league_knowledge_platform import defaults
+
+
+TOKEN_FIELDS = ("input_tokens", "output_tokens", "cached_input_tokens")
+REQUEST_STAGES = ("llm_request", "youtube_search", "youtube_video_details", "caption_request")
+
+
+def _events(path):
+    if not path.exists():
+        return
+    with path.open(encoding="utf-8") as file:
+        for line in file:
+            # A concurrent reader or interrupted writer may leave an incomplete line.
+            try:
+                event = json.loads(line)
+            except ValueError:
+                continue
+            if isinstance(event, dict) and {"stage", "started_at", "finished_at", "seconds"} <= event.keys():
+                yield event
+
+
+def _elapsed(start, finish):
+    if not start or not finish:
+        return None
+    elapsed = (datetime.fromisoformat(finish) - datetime.fromisoformat(start)).total_seconds()
+    return round(elapsed, 6) if elapsed >= 0 else None
+
+
+def _distribution(values):
+    ordered = sorted(values)
+    return {"count": len(ordered), "total_seconds": round(sum(ordered), 6),
+            "p50_seconds": ordered[ceil(len(ordered) * .5) - 1],
+            "p95_seconds": ordered[ceil(len(ordered) * .95) - 1]}
+
+
+def _stats(events):
+    phases = defaultdict(list)
+    requests = Counter()
+    outcomes = defaultdict(Counter)
+    models = defaultdict(list)
+    for event in events:
+        stage = event["stage"]
+        phases[stage].append(event["seconds"])
+        outcomes[stage][event.get("outcome", "unknown")] += 1
+        if stage in REQUEST_STAGES:
+            requests[f"{event.get('provider', 'unknown')}/{stage}"] += 1
+        if stage == "llm_request":
+            models[event.get("parent_stage", "unknown"), event.get("model", "unknown")].append(event)
+    usage = []
+    for (phase, model), calls in sorted(models.items()):
+        totals = {"phase": phase, "model": model, "calls": len(calls)}
+        for field in TOKEN_FIELDS:
+            known = [call[field] for call in calls if field in call]
+            totals[field] = sum(known) if known else None
+            totals[field + "_reported_calls"] = len(known)
+        usage.append(totals)
+    tokens = {}
+    for field in TOKEN_FIELDS:
+        known = [row[field] for row in usage if row[field] is not None]
+        tokens[field] = sum(known) if known else None
+        tokens[field + "_reported_calls"] = sum(row[field + "_reported_calls"] for row in usage)
+    tokens["calls"] = sum(row["calls"] for row in usage)
+    return {
+        "phases": {name: _distribution(values) for name, values in sorted(phases.items())},
+        "outcomes_by_phase": dict(outcomes),
+        "provider_operations": dict(requests),
+        "llm_usage": usage,
+        "llm_totals": tokens,
+    }
+
+
+def _rows(root, run_id, champion):
+    db = (root / defaults.ACQUISITION_RUN_PATH.name).resolve()
+    with closing(sqlite3.connect(db.as_uri() + "?mode=ro", uri=True)) as conn:
+        conn.row_factory = sqlite3.Row
+        run = conn.execute("SELECT run_id,status,started_at_utc,updated_at_utc,finished_at_utc "
+                           "FROM acquisition_runs WHERE run_id=?", (run_id,)).fetchone()
+        targets = conn.execute(
+            "SELECT champion_id,status,attempt_count,selected_video_id,failure_stage,failure_kind,"
+            "first_started_at_utc,finished_at_utc FROM acquisition_run_targets WHERE run_id=? "
+            "AND (? IS NULL OR champion_id=?) ORDER BY ordinal", (run_id, champion, champion),
+        ).fetchall()
+    if run is None:
+        raise ValueError(f"Unknown acquisition run: {run_id}")
+    if champion is not None and not targets:
+        raise ValueError(f"Unknown Champion in this run: {champion}")
+    return dict(run), [dict(row) for row in targets]
+
+
+def report(root, run_id, champion=None):
+    run, targets = _rows(root, run_id, champion)
+    trace = root / defaults.CORPUS_TRACE_ROOT.name
+    by_champion = defaultdict(list)
+    invocations = []
+    batches = defaultdict(list)
+    for filename in ("acquisition.jsonl", "preparation.jsonl"):
+        for event in _events(trace / filename):
+            if event["stage"] in ("index_sync", "index_ready"):
+                for _, video in event.get("integrations", ()):
+                    batches[video].append(event)
+            elif event.get("run_id") == run_id and event["stage"] == "acquisition_invocation":
+                invocations.append(event)
+            elif event.get("run_id") == run_id:
+                by_champion[event.get("champion_id")].append(event)
+
+    all_events = []
+    used_batches = {}
+    intervals = defaultdict(list)
+    for target in targets:
+        events = sorted(by_champion[target["champion_id"]], key=lambda event: event["started_at"])
+        source = target["selected_video_id"]
+        preparation = [event for event in events if event["stage"] == "preparation_video"
+                       and event.get("video_id") == source]
+        commit = next((event for event in events if event["stage"] == "gold_commit"
+                       and event.get("video_id") == source and event["outcome"] == "committed"), None)
+        index_attempts = batches.get(source, ())
+        first_batch = next((batch for batch in index_attempts if batch["outcome"] == "ok"), None)
+        for batch in index_attempts:
+            used_batches[batch["started_at"], batch["finished_at"]] = batch
+        first_preparation = next(iter(preparation), None)
+        bronze_created = first_preparation.get("bronze_created_at") if first_preparation else None
+        silver = next((event for event in events if event["stage"] == "silver_cleaning"
+                       and event.get("video_id") == source and event["outcome"] in ("created", "reused")), None)
+        bronze_wait = _elapsed(bronze_created, first_preparation["started_at"]) if first_preparation else None
+        # Startup coverage confirms availability at observation time. An earlier
+        # process may already have published this snapshot before logging it.
+        index_wait = (_elapsed(commit["finished_at"], first_batch["started_at"])
+                      if commit and first_batch and not first_batch.get("startup") else None)
+        elapsed = {
+            "discovery_to_bronze": _elapsed(target["first_started_at_utc"], target["finished_at_utc"])
+            if target["status"] == "INTEGRATED" else None,
+            "bronze_to_preparation_wait": bronze_wait,
+            "bronze_to_silver": _elapsed(bronze_created, silver["finished_at"]) if silver else None,
+            "silver_to_gold": _elapsed(silver["finished_at"], commit["finished_at"]) if silver and commit else None,
+            "gold_to_index_wait": index_wait,
+            "gold_to_index_observation": _elapsed(commit["finished_at"], first_batch["finished_at"])
+            if commit and first_batch else None,
+            "discovery_to_index_observation": _elapsed(target["first_started_at_utc"], first_batch["finished_at"])
+            if first_batch else None,
+        }
+        for name, seconds in elapsed.items():
+            if seconds is not None:
+                intervals[name].append(seconds)
+        target.update(
+            indexed_as_observed=first_batch is not None,
+            index_attempts=[{key: value for key, value in batch.items() if key != "integrations"}
+                            for batch in index_attempts],
+            index_observed_at=first_batch["finished_at"] if first_batch else None,
+            elapsed_seconds=elapsed,
+            trace=events,
+            summary=_stats(events),
+        )
+        all_events.extend(events)
+    all_events.extend(used_batches.values())
+    if champion is None:
+        all_events.extend(invocations)
+    last_observed = max([run["updated_at_utc"], *(event["finished_at"] for event in all_events)])
+    return {"run": run, "champion_filter": champion, "last_observed_at": last_observed,
+            "elapsed_to_last_observation_seconds": _elapsed(run["started_at_utc"], last_observed),
+            "indexed_sources_as_observed": sum(target["indexed_as_observed"] for target in targets),
+            "acquisition_status_counts": dict(Counter(target["status"] for target in targets)),
+            "acquisition_invocations": invocations if champion is None else [],
+            "elapsed_distributions": {name: _distribution(values) for name, values in sorted(intervals.items())},
+            "summary": _stats(all_events), "targets": targets}
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--run", required=True, help="Acquisition run ID")
+    parser.add_argument("--champion", help="Limit to one case-sensitive Champion ID")
+    parser.add_argument("--corpus-root", type=Path, default=defaults.PROJECT_ROOT / defaults.CORPUS_ROOT)
+    args = parser.parse_args()
+    try:
+        result = report(args.corpus_root, args.run, args.champion)
+    except (OSError, sqlite3.Error, ValueError) as error:
+        parser.exit(1, f"Corpus trace report failed: {error}\n")
+    print(json.dumps(result, indent=2, ensure_ascii=True))
+
+
+if __name__ == "__main__":
+    main()

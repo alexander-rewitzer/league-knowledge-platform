@@ -6,6 +6,7 @@ from html import unescape
 from importlib.metadata import version
 import math
 
+from . import _corpus_trace as trace
 from .defaults import (
     TRANSCRIPT_CONNECT_TIMEOUT_SECONDS, TRANSCRIPT_MAX_RETRIES, TRANSCRIPT_READ_TIMEOUT_SECONDS,
 )
@@ -121,7 +122,12 @@ class YouTubeCaptionProvider:
         class TimedSession(requests.Session):
             def request(self, method, url, **kwargs):
                 kwargs["timeout"] = (config.connect_timeout_seconds, config.read_timeout_seconds)
-                return super().request(method, url, **kwargs)
+                with trace.step("caption_request", provider="youtube-caption-sdk") as timing:
+                    response = super().request(method, url, **kwargs)
+                    timing["http_status"] = response.status_code
+                    if response.status_code >= 400:
+                        timing["outcome"] = "http_error"
+                    return response
 
         session = TimedSession()
         session.trust_env = False  # Public captions: no implicit netrc/account authentication.

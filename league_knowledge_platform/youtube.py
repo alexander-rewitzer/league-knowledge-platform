@@ -13,6 +13,7 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 
+from . import _corpus_trace as trace
 from .defaults import DISCOVERY_PAGE_SIZE, DISCOVERY_TIMEOUT_SECONDS
 from .models import CandidateVideo, ChampionTarget, DiscoveryCursor, DiscoveryPage
 
@@ -225,7 +226,8 @@ class YouTubeDiscovery:
         }
         if cursor is not None:
             search_params["pageToken"] = cursor.page_token
-        search = self._get_json(_SEARCH_URL, search_params)
+        with trace.step("youtube_search", provider="youtube", query=search_params["q"]):
+            search = self._get_json(_SEARCH_URL, search_params)
         if not isinstance(search, dict) or not isinstance(search.get("items"), list):
             raise _malformed("YouTube search response has no valid items list")
         next_token = search.get("nextPageToken")
@@ -251,11 +253,12 @@ class YouTubeDiscovery:
 
         details_by_id: dict[str, dict] = {}
         if search_items:
-            details = self._get_json(_VIDEOS_URL, {
-                "part": "snippet,contentDetails,statistics",
-                "id": ",".join(video_id for video_id, _ in search_items),
-                "key": self._api_key,
-            })
+            with trace.step("youtube_video_details", provider="youtube", videos=len(search_items)):
+                details = self._get_json(_VIDEOS_URL, {
+                    "part": "snippet,contentDetails,statistics",
+                    "id": ",".join(video_id for video_id, _ in search_items),
+                    "key": self._api_key,
+                })
             if not isinstance(details, dict) or not isinstance(details.get("items"), list):
                 raise _malformed("YouTube video details response has no valid items list")
             for item in details["items"]:

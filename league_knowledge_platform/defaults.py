@@ -5,6 +5,7 @@ from typing import Final
 
 PROJECT_ROOT: Final = Path(__file__).resolve().parents[1]
 CORPUS_ROOT: Final = Path(".state/corpus")
+CORPUS_TRACE_ROOT: Final = CORPUS_ROOT / "trace"
 ACQUISITION_RUN_PATH: Final = CORPUS_ROOT / "runs.sqlite3"
 SOURCE_CATALOG_PATH: Final = CORPUS_ROOT / "sources.sqlite3"
 
