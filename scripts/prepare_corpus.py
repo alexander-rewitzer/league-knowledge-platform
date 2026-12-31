@@ -7,6 +7,7 @@ import json
 from pathlib import Path
 import sys
 from time import perf_counter, sleep
+from uuid import uuid4
 
 ROOT = Path(__file__).resolve().parents[1]
 if __package__ in (None, ""):
@@ -54,7 +55,8 @@ def main():
                    section_validation_config=validated, config=source)
     prepared = set()
     with (execution_guard(index.path.with_suffix(".preparation")), ExitStack() as stack,
-          trace.capture(ROOT / defaults.CORPUS_TRACE_ROOT / "preparation.jsonl", "preparation")):
+          trace.capture(ROOT / defaults.CORPUS_TRACE_ROOT / "preparation.jsonl", "preparation"),
+          trace.scope(invocation_id=uuid4().hex)):
         with trace.step("gold_startup"):
             selector = gold.root / "CURRENT.json"
             if not selector.exists() and not selector.is_symlink():
@@ -116,7 +118,7 @@ def main():
                         continue
                     started = perf_counter()
                     with trace.scope(run_id=acquisition["run_id"], champion_id=acquisition["target_id"],
-                                     video_id=video, bronze_created_at=acquisition["bronze_created_at_utc"]):
+                                     video_id=video):
                         with trace.step("preparation_video") as timing:
                             with trace.step("silver_cleaning") as cleaning:
                                 cleaned = core.clean_bronze_source(video, bronze_config=bronze, silver_config=silver)
@@ -126,12 +128,12 @@ def main():
                                                                        silver_config=silver, config=segmentation)
                                 segmentation_trace.update(outcome=segmented.outcome.value,
                                                           reused=not segmented.created)
-                            with trace.step("extraction") as extraction_trace:
+                            with trace.step("source_knowledge") as source_trace:
                                 source_artifact = core.prepare_extracted_source_knowledge(
                                     video, extraction_capability=extractor, bronze_config=bronze, **configs,
                                 )
-                                extraction_trace["outcome"] = ("no_segmentable_content" if source_artifact is None
-                                                               else "created" if source_artifact.created else "reused")
+                                source_trace["outcome"] = ("no_segmentable_content" if source_artifact is None
+                                                           else "created" if source_artifact.created else "reused")
                             print(f"Prepared {video} in {perf_counter() - started:.2f}s", flush=True)
                             if source_artifact is None:
                                 timing["outcome"] = "no_segmentable_content"

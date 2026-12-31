@@ -8,6 +8,7 @@ import json
 import re
 
 from . import _bronze_filesystem as filesystem
+from . import _corpus_trace as trace
 from ._deepseek_json import strict_json
 from .bronze import DEFAULT_BRONZE_CONFIG
 from .extraction import extract_knowledge, validate_extraction_proposal
@@ -307,26 +308,30 @@ def prepare_extracted_source_knowledge(video_id, *, extraction_capability=None,
         return load_source_knowledge(video_id, **configs)
 
     if path.exists():
-        artifact = read_winner()
-        if isinstance(artifact, ExtractedSourceKnowledgeArtifact):
-            verify_source_bronze(artifact.provenance, bronze_config, silver_config)
-        try:
-            filesystem.confirm_durable(path)
-        except OSError:
-            raise SourceKnowledgeFilesystemError("ARTIFACT_DURABILITY", phase="PERSISTENCE") from None
-        return SourceKnowledgeResult(path, False, artifact, 0)
+        with trace.step("source_artifact", outcome="reused"):
+            artifact = read_winner()
+            if isinstance(artifact, ExtractedSourceKnowledgeArtifact):
+                verify_source_bronze(artifact.provenance, bronze_config, silver_config)
+            try:
+                filesystem.confirm_durable(path)
+            except OSError:
+                raise SourceKnowledgeFilesystemError("ARTIFACT_DURABILITY", phase="PERSISTENCE") from None
+            return SourceKnowledgeResult(path, False, artifact, 0)
     inputs = load_source_sections(video_id, silver_config=silver_config, segmentation_config=segmentation_config)
     if inputs.upstream_segmentation_outcome == "NO_SEGMENTABLE_CONTENT":
         return None
     bronze = verify_source_bronze(inputs.provenance, bronze_config, silver_config)
     inputs = replace(inputs, snapshots=(*inputs.snapshots, bronze))
-    proposals = tuple(extract_knowledge(section, capability=extraction_capability, config=extraction_config)
-                      for section in inputs.sections)
-    artifact = ExtractedSourceKnowledgeArtifact(datetime.now(timezone.utc).isoformat(), inputs.provenance,
-                                                inputs.upstream_segmentation_outcome, proposals)
-    path, created, winner = _publish_artifact(artifact, inputs, config, _extracted_document,
-        lambda content: _decode_extracted(_source_document(content), inputs), read_winner)
-    return SourceKnowledgeResult(path, created, winner, 0)
+    with trace.step("extraction", sections=len(inputs.sections)):
+        proposals = tuple(extract_knowledge(section, capability=extraction_capability, config=extraction_config)
+                          for section in inputs.sections)
+    with trace.step("source_artifact") as timing:
+        artifact = ExtractedSourceKnowledgeArtifact(datetime.now(timezone.utc).isoformat(), inputs.provenance,
+                                                    inputs.upstream_segmentation_outcome, proposals)
+        path, created, winner = _publish_artifact(artifact, inputs, config, _extracted_document,
+            lambda content: _decode_extracted(_source_document(content), inputs), read_winner)
+        timing["outcome"] = "created" if created else "reused"
+        return SourceKnowledgeResult(path, created, winner, 0)
 
 
 def publish_source_knowledge(artifact, inputs, config):

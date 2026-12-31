@@ -153,7 +153,7 @@ class PrepareCorpusTests(unittest.TestCase):
                     progress = {event["stage"]: event for event in events if event.get("video_id") == video}
                     self.assertEqual(progress["silver_cleaning"]["outcome"], "reused")
                     self.assertTrue(progress["segmentation"]["reused"])
-                    self.assertEqual(progress["extraction"]["outcome"], "reused")
+                    self.assertEqual(progress["source_artifact"]["outcome"], "reused")
 
                 fixture, _, bronze_path = source_workspace(root / "C", "C")
                 for key, destination in (

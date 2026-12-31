@@ -172,6 +172,29 @@ class AcquisitionRunTests(unittest.TestCase):
         self.assertEqual(self.repository.list_targets(run_id)[1].attempt_count, 3)
         self.assertEqual(fallback.calls, ["AatroxVideo"])
 
+    def test_registration_recovery_emits_its_own_claimed_attempt(self):
+        log = self.root / "trace.jsonl"
+        service = self.service()
+        register = type(self.sources).register_integrated
+
+        def fail_first(catalog, video_id):
+            if video_id == "AhriVideo":
+                raise OSError("offline registration failure")
+            return register(catalog, video_id)
+
+        with (capture(log, "acquisition"),
+              patch.object(type(self.sources), "register_integrated", fail_first)):
+            run = service.start_new_run(self.path)
+        with capture(log, "acquisition"):
+            resumed = service.resume_run(run.run_id)
+        self.assertEqual((resumed.integrated, len(service.discovery.calls)), (3, 3))
+        events = [event for event in _events(log) if event.get("champion_id") == "Ahri"]
+        self.assertEqual([(event["attempt"], event["outcome"], event.get("mode")) for event in events
+                          if event["stage"] == "acquisition_attempt"],
+                         [(1, "FAILED", None), (2, "INTEGRATED", "registration_only")])
+        self.assertEqual([event["attempt"] for event in events if event["stage"] == "bronze"], [1, 2])
+        self.assertEqual([event["attempt"] for event in events if event["stage"] == "bronze_publication"], [1])
+
     def test_retry_after_prevents_caption_retries_until_the_provider_is_available(self):
         current = NOW
         primary_retry = NOW + timedelta(hours=2)

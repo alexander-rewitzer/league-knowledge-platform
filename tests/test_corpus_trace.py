@@ -31,18 +31,27 @@ class CorpusTraceTests(unittest.TestCase):
             trace = root / defaults.CORPUS_TRACE_ROOT
             catalog = write_catalog(root / "catalog.json", champions=CHAMPIONS[:2])
             runs = initialize_run_repository(root / defaults.ACQUISITION_RUN_PATH)
+            source_catalog = initialize_source_catalog(root / defaults.SOURCE_CATALOG_PATH)
             service = AcquisitionRunService(
                 runs, discovery=Discovery(), caption_provider=Captions(), selection_capability=Selection(),
-                catalog_reader=initialize_source_catalog(root / defaults.SOURCE_CATALOG_PATH), bronze_config=bronze,
+                catalog_reader=source_catalog, bronze_config=bronze,
             )
-            with capture(trace / "acquisition.jsonl", "acquisition"):
+            register = type(source_catalog).register_integrated
+
+            def registration_interrupted(catalog, video):
+                if video == "AhriVideo":
+                    raise OSError("synthetic registration interruption")
+                return register(catalog, video)
+
+            with (capture(trace / "acquisition.jsonl", "acquisition"),
+                  patch.object(type(source_catalog), "register_integrated", registration_interrupted)):
                 run = service.start_new_run(catalog)
-            self.assertEqual(run.integrated, 2)
+            self.assertEqual(run.integrated, 1)
             waiting = report(corpus, run.run_id)
             self.assertEqual(waiting["indexed_sources_as_observed"], 0)
-            self.assertEqual(waiting["acquisition_status_counts"], {"INTEGRATED": 2})
+            self.assertEqual(waiting["acquisition_status_counts"], {"FAILED": 1, "INTEGRATED": 1})
             self.assertEqual([row["outcome"] for row in waiting["targets"][0]["trace"]
-                              if row["stage"] == "bronze"], ["integrated"])
+                              if row["stage"] == "bronze_publication"], ["ok"])
 
             embedding = FakeEmbedding()
             profile = root / "profile.json"
@@ -77,6 +86,15 @@ class CorpusTraceTests(unittest.TestCase):
                 with patch.object(prepare_corpus, "_synchronize_retrieval_index", wraps=synchronize) as retry:
                     prepare_corpus.main()
                     self.assertEqual(retry.call_count, 1)
+                prepare_corpus.main()  # A later no-op startup cannot inflate this run.
+            before = report(corpus, run.run_id)
+            self.assertEqual(len(before["preparation_startups"]), 2)
+            with capture(trace / "acquisition.jsonl", "acquisition"):
+                second = service.start_new_run(catalog)
+            other = report(corpus, second.run_id, "Ahri")
+            self.assertEqual(other["targets"][0]["index_attribution"], "coverage_only")
+            self.assertEqual(other["targets"][0]["index_attempts"], [])
+            self.assertIsNone(other["targets"][0]["elapsed_seconds"]["discovery_to_index_observation"])
             with capture(trace / "acquisition.jsonl", "acquisition"):
                 service.resume_run(run.run_id)
             complete = report(corpus, run.run_id)
@@ -90,6 +108,9 @@ class CorpusTraceTests(unittest.TestCase):
                                   if event["stage"] == "gold_commit"], ["committed"])
                 self.assertIsNone(target["elapsed_seconds"]["gold_to_index_wait"])
                 self.assertIsNotNone(target["elapsed_seconds"]["bronze_to_preparation_wait"])
+                self.assertEqual([event["stage"] for event in target["trace"]
+                                  if event["stage"] in ("extraction", "source_artifact")],
+                                 ["extraction", "source_artifact"])
                 self.assertEqual(target["index_attempts"][0]["pending_commits"], 2)
                 self.assertTrue(target["index_attempts"][1]["startup"])
             one = report(corpus, run.run_id, "Ahri")

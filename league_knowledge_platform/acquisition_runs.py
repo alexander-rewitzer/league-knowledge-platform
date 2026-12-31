@@ -340,9 +340,13 @@ class AcquisitionRunService:
         if state is not None:
             attempt = self.repository.begin_attempt(target.run_id, target.target.id, self._now(),
                                                      registration_only=True)
-            self._integrate(attempt, lambda: recover_existing_bronze(
-                target.selected_video_id, catalog=self.catalog_reader, config=self.bronze_config,
-            ))
+            with trace.scope(attempt=attempt.attempt_count,
+                             attempt_started_at=attempt.attempt_started_at_utc.isoformat()):
+                with trace.step("acquisition_attempt", mode="registration_only") as timing:
+                    integrated = self._integrate(attempt, lambda: recover_existing_bronze(
+                        target.selected_video_id, catalog=self.catalog_reader, config=self.bronze_config,
+                    ))
+                    timing["outcome"] = "INTEGRATED" if integrated else "FAILED"
             return True
         if target.status is RunTargetStatus.SELECTED:
             self._fail_integration(target, RunStage.ORCHESTRATION, TargetFailureKind.INTERRUPTED)

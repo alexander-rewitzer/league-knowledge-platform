@@ -108,11 +108,18 @@ def report(root, run_id, champion=None):
     by_champion = defaultdict(list)
     invocations = []
     batches = defaultdict(list)
+    observed_videos = {}
+    startups = {}
     for filename in ("acquisition.jsonl", "preparation.jsonl"):
         for event in _events(trace / filename):
             if event["stage"] in ("index_sync", "index_ready"):
-                for _, video in event.get("integrations", ()):
-                    batches[video].append(event)
+                for integration, video in event.get("integrations", ()):
+                    batches[integration].append(event)
+                    if event["outcome"] == "ok":
+                        observed_videos.setdefault(video, event)
+            elif event["stage"] == "gold_startup":
+                if event.get("invocation_id"):
+                    startups[event["invocation_id"]] = event
             elif event.get("run_id") == run_id and event["stage"] == "acquisition_invocation":
                 invocations.append(event)
             elif event.get("run_id") == run_id:
@@ -128,15 +135,24 @@ def report(root, run_id, champion=None):
                        and event.get("video_id") == source]
         commit = next((event for event in events if event["stage"] == "gold_commit"
                        and event.get("video_id") == source and event["outcome"] == "committed"), None)
-        index_attempts = batches.get(source, ())
-        first_batch = next((batch for batch in index_attempts if batch["outcome"] == "ok"), None)
-        for batch in index_attempts:
+        integration_id = (commit or next((event for event in preparation if event.get("integration_id")), {}))
+        integration_id = integration_id.get("integration_id")
+        index_attempts = []
+        first_batch = None
+        for batch in batches.get(integration_id, ()):
+            index_attempts.append(batch)
             used_batches[batch["started_at"], batch["finished_at"]] = batch
+            if batch["outcome"] == "ok":
+                first_batch = batch
+                break
+        observed = first_batch or observed_videos.get(source)
         first_preparation = next(iter(preparation), None)
-        bronze_created = first_preparation.get("bronze_created_at") if first_preparation else None
+        publication = next((event for event in events if event["stage"] == "bronze_publication"
+                            and event.get("video_id") == source and event["outcome"] == "ok"), None)
+        bronze_available = publication["finished_at"] if publication else None
         silver = next((event for event in events if event["stage"] == "silver_cleaning"
                        and event.get("video_id") == source and event["outcome"] in ("created", "reused")), None)
-        bronze_wait = _elapsed(bronze_created, first_preparation["started_at"]) if first_preparation else None
+        bronze_wait = _elapsed(bronze_available, first_preparation["started_at"]) if first_preparation else None
         # Startup coverage confirms availability at observation time. An earlier
         # process may already have published this snapshot before logging it.
         index_wait = (_elapsed(commit["finished_at"], first_batch["started_at"])
@@ -144,8 +160,9 @@ def report(root, run_id, champion=None):
         elapsed = {
             "discovery_to_bronze": _elapsed(target["first_started_at_utc"], target["finished_at_utc"])
             if target["status"] == "INTEGRATED" else None,
+            "discovery_to_bronze_publication": _elapsed(target["first_started_at_utc"], bronze_available),
             "bronze_to_preparation_wait": bronze_wait,
-            "bronze_to_silver": _elapsed(bronze_created, silver["finished_at"]) if silver else None,
+            "bronze_to_silver": _elapsed(bronze_available, silver["finished_at"]) if silver else None,
             "silver_to_gold": _elapsed(silver["finished_at"], commit["finished_at"]) if silver and commit else None,
             "gold_to_index_wait": index_wait,
             "gold_to_index_observation": _elapsed(commit["finished_at"], first_batch["finished_at"])
@@ -157,24 +174,30 @@ def report(root, run_id, champion=None):
             if seconds is not None:
                 intervals[name].append(seconds)
         target.update(
-            indexed_as_observed=first_batch is not None,
+            indexed_as_observed=observed is not None,
+            index_attribution=("traced_integration" if first_batch else "coverage_only") if observed else None,
             index_attempts=[{key: value for key, value in batch.items() if key != "integrations"}
                             for batch in index_attempts],
-            index_observed_at=first_batch["finished_at"] if first_batch else None,
+            index_observed_at=observed["finished_at"] if observed else None,
+            coverage_startup=startups.get(observed.get("invocation_id")) if observed and not first_batch else None,
             elapsed_seconds=elapsed,
             trace=events,
             summary=_stats(events),
         )
         all_events.extend(events)
     all_events.extend(used_batches.values())
+    preparation_invocations = {event.get("invocation_id") for event in all_events if event["worker"] == "preparation"}
+    all_events.extend(startup for identity, startup in startups.items() if identity in preparation_invocations)
+    last_observed = max([run["updated_at_utc"], *(event["finished_at"] for event in all_events)])
     if champion is None:
         all_events.extend(invocations)
-    last_observed = max([run["updated_at_utc"], *(event["finished_at"] for event in all_events)])
     return {"run": run, "champion_filter": champion, "last_observed_at": last_observed,
             "elapsed_to_last_observation_seconds": _elapsed(run["started_at_utc"], last_observed),
             "indexed_sources_as_observed": sum(target["indexed_as_observed"] for target in targets),
             "acquisition_status_counts": dict(Counter(target["status"] for target in targets)),
             "acquisition_invocations": invocations if champion is None else [],
+            "preparation_startups": [startup for identity, startup in startups.items()
+                                     if identity in preparation_invocations],
             "elapsed_distributions": {name: _distribution(values) for name, values in sorted(intervals.items())},
             "summary": _stats(all_events), "targets": targets}
 

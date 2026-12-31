@@ -8,6 +8,7 @@ import json
 from pathlib import Path
 from typing import Protocol
 
+from . import _corpus_trace as trace
 from . import _bronze_filesystem as filesystem
 from .defaults import PROJECT_ROOT, BRONZE_ROOT, SELECTION_MAX_RATIONALE_CHARACTERS
 from .models import ChampionTarget, _require_video_id
@@ -437,7 +438,8 @@ def integrate_selected_source(selected: SelectedSource, *, catalog: IntegratedSo
                 raise BronzeIntegrityError(video_id, phase)
             phase = "publication"
             try:
-                filesystem.publish(temporary, path)
+                with trace.step("bronze_publication", video_id=video_id):
+                    filesystem.publish(temporary, path)
                 created = True
             except FileExistsError:
                 # Publication is non-overwriting even if callers violate serialization.
