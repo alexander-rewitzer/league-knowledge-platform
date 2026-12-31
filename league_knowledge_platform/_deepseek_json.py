@@ -2,6 +2,8 @@
 
 import json
 
+from . import _corpus_trace as trace
+
 
 def unique_object(pairs):
     result = {}
@@ -62,6 +64,24 @@ def http_failure(status, content, error, *, detailed_errors=False):
 
 def complete_json(session, url, body, api_key, timeout, *, read, on_http_failure,
                   error, length_kind="INVALID_OUTPUT", detailed_errors=False, on_metadata=None):
+    if not trace.enabled():
+        return _complete_json(session, url, body, api_key, timeout, read=read,
+                              on_http_failure=on_http_failure, error=error, length_kind=length_kind,
+                              detailed_errors=detailed_errors, on_metadata=on_metadata)
+    with trace.step("llm_request", provider="deepseek") as timing:
+        trace.model_usage(timing, body.get("model"), None)
+        def collect_metadata(model, usage):
+            trace.model_usage(timing, model, usage)
+            if on_metadata is not None:
+                on_metadata(model, usage)
+
+        return _complete_json(session, url, body, api_key, timeout, read=read,
+                              on_http_failure=on_http_failure, error=error, length_kind=length_kind,
+                              detailed_errors=detailed_errors, on_metadata=collect_metadata)
+
+
+def _complete_json(session, url, body, api_key, timeout, *, read, on_http_failure,
+                   error, length_kind, detailed_errors, on_metadata):
     # Callers retain session/key lifecycle, payload projection and exception mapping.
     with session.post(url, json=body, headers={"Authorization": "Bearer " + api_key},
                       timeout=timeout, allow_redirects=False, stream=True) as response:

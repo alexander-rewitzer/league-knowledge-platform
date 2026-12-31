@@ -5,6 +5,7 @@ import math
 import time
 from typing import Protocol
 
+from . import _corpus_trace as trace
 from .defaults import RANKING_TOP_K, SELECTION_MAX_ATTEMPTS, SELECTION_RETRY_DELAYS_SECONDS
 from .models import ChampionTarget, _require_video_id
 from .selection_models import (
@@ -74,19 +75,21 @@ def _validate_comparison(result, request):
 
 def _run_stage(stage, request, operation, validate, config, attempts):
     for number in range(1, config.max_attempts + 1):
-        try:
-            result = operation(request)
-            validate(result, request)
-        except SelectionCapabilityError as error:
-            kind, retryable = error.kind, error.retryable
-        except (ValueError, TypeError, AttributeError):
-            kind, retryable = SelectionFailureKind.INVALID_OUTPUT, True
-        except Exception:
-            # An arbitrary capability exception is not evidence of a recoverable outage.
-            kind, retryable = SelectionFailureKind.PROVIDER_CONTRACT, False
-        else:
-            attempts.append(SelectionAttempt(stage, number))
-            return result
+        with trace.step("selection_" + stage.value.lower(), model_attempt=number) as timing:
+            try:
+                result = operation(request)
+                validate(result, request)
+            except SelectionCapabilityError as error:
+                kind, retryable = error.kind, error.retryable
+            except (ValueError, TypeError, AttributeError):
+                kind, retryable = SelectionFailureKind.INVALID_OUTPUT, True
+            except Exception:
+                # An arbitrary capability exception is not evidence of a recoverable outage.
+                kind, retryable = SelectionFailureKind.PROVIDER_CONTRACT, False
+            else:
+                attempts.append(SelectionAttempt(stage, number))
+                return result
+            timing.update(outcome="failed", reason=kind.value)
         attempts.append(SelectionAttempt(stage, number, kind))
         if not retryable or number == config.max_attempts:
             raise _StageFailure(kind, number) from None

@@ -6,6 +6,7 @@ from enum import Enum
 import re
 from typing import Callable, Protocol
 
+from . import _corpus_trace as trace
 from .defaults import RANKING_TOP_K, TRANSCRIPT_ENGLISH_LOCALE_PREFERENCE
 from .models import RankedCandidate, RankedCandidateSet, _require_video_id
 from .transcript_models import (
@@ -126,7 +127,7 @@ def _acquire_transcripts(
     acquired = []
     for position, entry in enumerate(shortlist.candidates):
         try:
-            outcome = _acquire_candidate(entry, position, provider)
+            outcome = _trace_candidate(entry, position, provider)
         except TranscriptAcquisitionError as failure:
             if on_rate_limit is None or failure.kind is not TranscriptFailureKind.RATE_LIMIT:
                 raise
@@ -134,18 +135,27 @@ def _acquire_transcripts(
             on_rate_limit = None
             # Resume at the affected candidate. Completed earlier outcomes retain
             # their original rank and caption provenance, even across providers.
-            outcome = _acquire_candidate(entry, position, provider)
+            outcome = _trace_candidate(entry, position, provider, fallback=True)
         outcomes.append(outcome)
         if outcome.transcript is not None:
             acquired.append(outcome.transcript)
     return TransientTranscriptSet(shortlist, tuple(acquired), tuple(outcomes))
 
 
+def _trace_candidate(entry, position, provider, *, fallback=False):
+    with trace.scope(video_id=entry.candidate.video_id, provider=type(provider).__name__):
+        with trace.step("caption_video", rank=position + 1, switched_provider=fallback) as timing:
+            result = _acquire_candidate(entry, position, provider)
+            timing["outcome"] = result.status.value
+            return result
+
+
 def _acquire_candidate(entry: RankedCandidate, position: int, provider: CaptionProvider) -> TranscriptOutcome:
     video_id = entry.candidate.video_id
     phase = "list"
     try:
-        tracks = provider.list_tracks(video_id)
+        with trace.step("caption_list"):
+            tracks = provider.list_tracks(video_id)
         if not isinstance(tracks, tuple) or any(
             not isinstance(track, CaptionTrack) or track.video_id != video_id for track in tracks
         ):
@@ -160,7 +170,8 @@ def _acquire_candidate(entry: RankedCandidate, position: int, provider: CaptionP
         for track in english:
             phase = "fetch"
             try:
-                fetched = provider.fetch_track(track)
+                with trace.step("caption_fetch"):
+                    fetched = provider.fetch_track(track)
             except CaptionUnavailable as absence:
                 reason = absence.reason
                 continue

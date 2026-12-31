@@ -5,6 +5,7 @@ from __future__ import annotations
 from enum import Enum
 from typing import Protocol
 
+from . import _corpus_trace as trace
 from .models import (
     UNSEEN_CANDIDATE_LIMIT,
     CandidateVideo,
@@ -85,6 +86,7 @@ def collect_unseen_candidates(
     accumulated: dict[str, CandidateVideo] = {}
     used_cursors: set[DiscoveryCursor] = set()
     cursor: DiscoveryCursor | None = None
+    page_number = 0
     while True:
         if cursor is not None:
             if cursor in used_cursors:
@@ -92,8 +94,12 @@ def collect_unseen_candidates(
                     CollectionFailureKind.CONTRACT, "Discovery continuation formed a cycle"
                 )
             used_cursors.add(cursor)
+        page_number += 1
         try:
-            page = discovery.discover_page(target, cursor)
+            with trace.step("discovery_page", page=page_number) as timing:
+                page = discovery.discover_page(target, cursor)
+                if isinstance(page, DiscoveryPage):
+                    timing.update(candidates=len(page.candidates), exhausted=page.exhausted)
         except DiscoveryError as error:
             raise UnseenCollectionError(
                 CollectionFailureKind.DISCOVERY,

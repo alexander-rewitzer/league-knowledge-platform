@@ -192,6 +192,32 @@ flowchart LR
 
 All ACTIVE content and relevant structural context remain covered by tokenizer-aware derived windows; no window creates canonical knowledge identity. Search deduplicates by knowledge ID, retains document-qualified Topic context, and resolves canonical content/provenance from the same pinned state. MERGED identities remain historical lookup records. Immutable sessions close SQL after validated capture, so repeated queries need no canonical reload/index reconstruction and later publication cannot mix versions. Query-time reads do not initialize, synchronize or repair state. Profile/model replacement requires explicit rebuild. No model is validated as optimal by default; qualification needs approved local assets and reviewed labels. The small offline runner separates technical fixture evidence and local retrieval-stage timings from eventual empirical answer quality/end-to-end latency. No agent loop, provider fallback, vector service or benchmark framework is introduced.
 
+### Local corpus timing
+
+The acquisition and preparation launchers append local JSONL observations under
+`.state/corpus/trace`. The run database still controls acquisition progress and
+resume. A Champion attempt and selected video join through the existing Bronze
+provenance. Gold integration and index observations are linked by the published
+snapshot and its source records.
+
+Run `python scripts/report_corpus_trace.py --run <run-id> --champion <champion-id>`
+from the corpus checkout for one Champion, or omit `--champion` for the whole run.
+The report includes phase timings, provider operations, reported token usage,
+checkpoint reuse, and index coverage observed by the preparation worker.
+The provider counts describe application-visible requests. Adapter-internal
+network retries are outside that measurement. The report separates wait until
+the first index attempt from wait until a successful rebuild or document update.
+An unchanged startup check confirms coverage as of the observation. Coverage
+requires the exact source reference to appear on a projected Gold unit. The report attributes index work through the traced
+integration ID and shows other observations as coverage only. It stops counting
+index attempts for an integration at the first successful observation.
+A Champion-filtered report uses that target’s own elapsed timeline. Run totals
+count distinct indexed videos, while each target keeps its own coverage status.
+Discovery-to-milestone intervals start at the first observed discovery, including
+discovery before a quota pause. Older runs can use the persisted attempt start.
+Queue wait starts at observed Bronze publication. Historical stages and
+publication boundaries without telemetry remain unmeasured.
+
 ### Semantic Gold preparation and durable commit boundary
 
 The [preparation service](api-reference.md#gold-integration-preparation) validates the canonical source and its persisted CONTENT section evidence and pins Gold snapshot X. An eligible section supplies section context, canonical source item IDs from either supported artifact format and bounded existing topic context for a compact block proposal. Application code owns stable identities, resolves evidence and checks deterministic add/reuse. The complete candidate stays in memory until the separate commit boundary. Gold document pairs and retrieval inputs retain their existing formats.

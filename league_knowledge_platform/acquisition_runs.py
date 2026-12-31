@@ -6,6 +6,7 @@ from pathlib import Path
 from typing import Callable, Protocol
 from uuid import uuid4
 
+from . import _corpus_trace as trace
 from .defaults import MAX_TARGET_ATTEMPTS
 from .bronze import (
     DEFAULT_BRONZE_CONFIG, BronzeConfig, BronzeContractError, BronzeFilesystemError,
@@ -128,19 +129,30 @@ class AcquisitionRunService:
             run_id = self.id_factory()
             require_run_id(run_id)
             self.repository.create_run(run_id, catalog, self._now())
-            return self._drive(run_id)
+            return self._drive_traced(run_id)
 
     def resume_run(self, run_id: str) -> RunSummary:
         require_run_id(run_id)
         with self.repository.execution_guard():
             self.repository.recover_run(run_id, self._now())
-            return self._drive(run_id)
+            return self._drive_traced(run_id)
 
     def inspect_run(self, run_id: str) -> RunSummary:
         """Recover stale state under the guard, without any provider call or new attempt."""
         require_run_id(run_id)
         with self.repository.execution_guard():
             return self.repository.recover_run(run_id, self._now())
+
+    def _drive_traced(self, run_id):
+        if not trace.enabled():
+            return self._drive(run_id)
+        with trace.scope(run_id=run_id, invocation_id=str(uuid4())):
+            with trace.step("acquisition_invocation") as timing:
+                result = self._drive(run_id)
+                timing["outcome"] = result.status.value
+                if result.caption_stop_reason is not None:
+                    timing["reason"] = result.caption_stop_reason.value
+                return result
 
     def _drive(self, run_id):
         self.repository.activate_run(run_id, self._now())
@@ -150,7 +162,12 @@ class AcquisitionRunService:
             # Check selected identity even on exhausted FAILED work: registration may
             # have committed immediately before process death on the third attempt.
             if target.selected_video_id is not None and target.status is not RunTargetStatus.INTEGRATED:
-                if self._reconcile(target):
+                with trace.scope(run_id=run_id, champion_id=target.target.id,
+                                 video_id=target.selected_video_id):
+                    with trace.step("bronze_recovery", previous_attempt=target.attempt_count) as recovery:
+                        resolved = self._reconcile(target)
+                        recovery["outcome"] = "handled" if resolved else "reacquire"
+                if resolved:
                     continue
                 target = next(t for t in self.repository.list_targets(run_id)
                               if t.target.id == target.target.id)
@@ -165,36 +182,48 @@ class AcquisitionRunService:
                       and now < self._fallback_caption_retry_at_utc):
                     stop_kind = self._fallback_stop_kind
                 if stop_kind is not None:
-                    summary = self.repository.finish_invocation(run_id, now)
+                    with trace.scope(run_id=run_id, champion_id=target.target.id):
+                        with trace.step("acquisition_pause", outcome="paused", reason=stop_kind.value):
+                            summary = self.repository.finish_invocation(run_id, now)
                     return self._with_caption_status(summary, stop_reason=stop_kind)
             attempt = self.repository.begin_attempt(run_id, target.target.id, now)
-            try:
-                outcome = self._process_target(
-                    attempt.target, attempt.attempt_started_at_utc, acquire_captions=acquire_captions,
-                )
-            except _CaptionPause as pause:
-                summary = self.repository._pause_caption_attempt(target, attempt, self._now())
-                return self._with_caption_status(summary, stop_reason=pause.kind)
-            # Storage is deliberately outside the component-exception boundary.
-            fields = {}
-            if isinstance(outcome, SelectedSource):
-                status = RunTargetStatus.SELECTED
-                fields = {"selected_video_id": outcome.source.ranked_candidate.candidate.video_id,
-                          "selection_method": outcome.method}
-            elif isinstance(outcome, NoSelection):
-                status = RunTargetStatus.NO_SELECTION
-                fields = {"no_selection_reason": outcome.reason}
-            else:
-                status = RunTargetStatus.FAILED
-                fields = {"failure": outcome}
-            stored = self.repository.finish_attempt(run_id, attempt.target.id, attempt.attempt_count,
-                                                    self._now(), status=status, **fields)
-            if isinstance(outcome, SelectedSource):
-                context = BronzeIntegrationContext(run_id, stored.selected_at_utc, stored.target)
-                self._integrate(stored, lambda: integrate_selected_source(
-                    outcome, catalog=self.catalog_reader, config=self.bronze_config, context=context,
-                ))
-            del outcome
+            with trace.scope(run_id=run_id, champion_id=attempt.target.id,
+                             attempt=attempt.attempt_count,
+                             attempt_started_at=attempt.attempt_started_at_utc.isoformat()):
+                with trace.step("acquisition_attempt") as timing:
+                    try:
+                        outcome = self._process_target(
+                            attempt.target, attempt.attempt_started_at_utc, acquire_captions=acquire_captions,
+                        )
+                    except _CaptionPause as pause:
+                        summary = self.repository._pause_caption_attempt(target, attempt, self._now())
+                        timing.update(outcome="paused", reason=pause.kind.value)
+                        return self._with_caption_status(summary, stop_reason=pause.kind)
+                    # Storage is deliberately outside the component-exception boundary.
+                    fields = {}
+                    if isinstance(outcome, SelectedSource):
+                        status = RunTargetStatus.SELECTED
+                        fields = {"selected_video_id": outcome.source.ranked_candidate.candidate.video_id,
+                                  "selection_method": outcome.method}
+                    elif isinstance(outcome, NoSelection):
+                        status = RunTargetStatus.NO_SELECTION
+                        fields = {"no_selection_reason": outcome.reason}
+                    else:
+                        status = RunTargetStatus.FAILED
+                        fields = {"failure": outcome}
+                    stored = self.repository.finish_attempt(run_id, attempt.target.id, attempt.attempt_count,
+                                                            self._now(), status=status, **fields)
+                    if isinstance(outcome, SelectedSource):
+                        context = BronzeIntegrationContext(run_id, stored.selected_at_utc, stored.target)
+                        integrated = self._integrate(stored, lambda: integrate_selected_source(
+                            outcome, catalog=self.catalog_reader, config=self.bronze_config, context=context,
+                        ))
+                        status = RunTargetStatus.INTEGRATED if integrated else RunTargetStatus.FAILED
+                        timing["video_id"] = stored.selected_video_id
+                    timing["outcome"] = status.value
+                    if isinstance(outcome, TargetFailure):
+                        timing.update(failure_stage=outcome.stage.value, reason=outcome.kind.value)
+                    del outcome
         return self._with_caption_status(self.repository.finish_invocation(run_id, self._now()))
 
     def _with_caption_status(self, summary, *, stop_reason=None):
@@ -217,8 +246,9 @@ class AcquisitionRunService:
             return fallback
 
         def switch(failure):
-            self._primary_caption_retry_at_utc = failure.retry_at_utc
-            return use_fallback()
+            with trace.step("caption_fallback", video_id=failure.video_id, reason=failure.kind.value):
+                self._primary_caption_retry_at_utc = failure.retry_at_utc
+                return use_fallback()
 
         def acquire(shortlist):
             if fallback is None or not shortlist.candidates:
@@ -248,32 +278,40 @@ class AcquisitionRunService:
         )
 
     def _integrate(self, target, operation):
-        # Database commits deliberately remain outside the component-error catcher.
-        try:
-            result = operation()
-            if result.video_id != target.selected_video_id:
-                raise BronzeContractError(target.selected_video_id, "integration_result")
-        except BronzeIntegrityError:
-            self._fail_integration(target, RunStage.BRONZE_VALIDATION, TargetFailureKind.INTEGRITY)
-            raise
-        except BronzeRegistrationError:
-            self._fail_integration(target, RunStage.SOURCE_REGISTRATION, TargetFailureKind.REGISTRATION)
-            return
-        except BronzeFilesystemError:
-            self._fail_integration(target, RunStage.BRONZE_PERSISTENCE, TargetFailureKind.FILESYSTEM)
-            return
-        except BronzeContractError:
-            self._fail_integration(target, RunStage.BRONZE_VALIDATION, TargetFailureKind.CONTRACT)
-            return
-        except (RunStateError, MemoryError):
-            raise
-        except Exception:
-            self._fail_integration(target, RunStage.BRONZE_PERSISTENCE,
-                                   TargetFailureKind.UNEXPECTED_COMPONENT_EXCEPTION)
-            return
-        self.repository.finish_integration(
-            target.run_id, target.target.id, target.attempt_count, target.selected_video_id, self._now(),
-        )
+        with trace.step("bronze", video_id=target.selected_video_id) as timing:
+            # Database commits deliberately remain outside the component-error catcher.
+            try:
+                result = operation()
+                if result.video_id != target.selected_video_id:
+                    raise BronzeContractError(target.selected_video_id, "integration_result")
+            except BronzeIntegrityError:
+                timing.update(outcome="failed", reason="INTEGRITY")
+                self._fail_integration(target, RunStage.BRONZE_VALIDATION, TargetFailureKind.INTEGRITY)
+                raise
+            except BronzeRegistrationError:
+                timing.update(outcome="failed", reason="REGISTRATION")
+                self._fail_integration(target, RunStage.SOURCE_REGISTRATION, TargetFailureKind.REGISTRATION)
+                return
+            except BronzeFilesystemError:
+                timing.update(outcome="failed", reason="FILESYSTEM")
+                self._fail_integration(target, RunStage.BRONZE_PERSISTENCE, TargetFailureKind.FILESYSTEM)
+                return
+            except BronzeContractError:
+                timing.update(outcome="failed", reason="CONTRACT")
+                self._fail_integration(target, RunStage.BRONZE_VALIDATION, TargetFailureKind.CONTRACT)
+                return
+            except (RunStateError, MemoryError):
+                raise
+            except Exception:
+                timing.update(outcome="failed", reason="UNEXPECTED_COMPONENT_EXCEPTION")
+                self._fail_integration(target, RunStage.BRONZE_PERSISTENCE,
+                                       TargetFailureKind.UNEXPECTED_COMPONENT_EXCEPTION)
+                return
+            self.repository.finish_integration(
+                target.run_id, target.target.id, target.attempt_count, target.selected_video_id, self._now(),
+            )
+            timing["outcome"] = "integrated"
+            return True
 
     def _reconcile(self, target):
         """True means this invocation is done with this target; False permits acquisition."""
@@ -302,9 +340,13 @@ class AcquisitionRunService:
         if state is not None:
             attempt = self.repository.begin_attempt(target.run_id, target.target.id, self._now(),
                                                      registration_only=True)
-            self._integrate(attempt, lambda: recover_existing_bronze(
-                target.selected_video_id, catalog=self.catalog_reader, config=self.bronze_config,
-            ))
+            with trace.scope(attempt=attempt.attempt_count,
+                             attempt_started_at=attempt.attempt_started_at_utc.isoformat()):
+                with trace.step("acquisition_attempt", mode="registration_only") as timing:
+                    integrated = self._integrate(attempt, lambda: recover_existing_bronze(
+                        target.selected_video_id, catalog=self.catalog_reader, config=self.bronze_config,
+                    ))
+                    timing["outcome"] = "INTEGRATED" if integrated else "FAILED"
             return True
         if target.status is RunTargetStatus.SELECTED:
             self._fail_integration(target, RunStage.ORCHESTRATION, TargetFailureKind.INTERRUPTED)
@@ -313,18 +355,28 @@ class AcquisitionRunService:
     def _process_target(self, target, reference_time, *, acquire_captions=None):
         stage = RunStage.COLLECTION
         try:
-            candidates = collect_unseen_candidates(
-                target, discovery=self.discovery, catalog_reader=self.catalog_reader,
-            )
+            with trace.step("unseen_collection") as collection:
+                candidates = collect_unseen_candidates(
+                    target, discovery=self.discovery, catalog_reader=self.catalog_reader,
+                )
+                collection["candidates"] = len(candidates.candidates)
             stage = RunStage.RANKING
-            shortlist = rank_candidates(candidates, reference_time=reference_time,
-                                        config=self.ranking_config)
+            with trace.step("ranking") as ranking:
+                shortlist = rank_candidates(candidates, reference_time=reference_time,
+                                            config=self.ranking_config)
+                ranking["candidates"] = len(shortlist.candidates)
             stage = RunStage.TRANSCRIPTS
-            transcripts = (acquire_transcripts(shortlist, provider=self.caption_provider)
-                           if acquire_captions is None else acquire_captions(shortlist))
+            with trace.step("captions") as captions:
+                transcripts = (acquire_transcripts(shortlist, provider=self.caption_provider)
+                               if acquire_captions is None else acquire_captions(shortlist))
+                captions["transcripts"] = len(transcripts.transcripts)
             stage = RunStage.QUALITY
-            outcome = select_source(target, transcripts, capability=self.selection_capability,
-                                    config=self.selection_config)
+            with trace.step("selection") as selection:
+                outcome = select_source(target, transcripts, capability=self.selection_capability,
+                                        config=self.selection_config)
+                selection["outcome"] = type(outcome).__name__
+                if isinstance(outcome, SelectedSource):
+                    selection["video_id"] = outcome.source.ranked_candidate.candidate.video_id
             if not isinstance(outcome, (SelectedSource, NoSelection, SelectionFailed)):
                 raise ValueError("Invalid selection outcome")
             if outcome.target_id != target.id:

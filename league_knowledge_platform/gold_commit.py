@@ -5,6 +5,7 @@ from datetime import datetime, timezone
 from hashlib import sha256
 from uuid import uuid4
 
+from . import _corpus_trace as trace
 from . import _bronze_filesystem as source_fs, _gold_filesystem as fs
 from .gold_document_models import GoldConfig
 from .gold_store import (
@@ -235,9 +236,12 @@ def _integrate_source_knowledge(video_id, *, gold_config, bronze_config, agent, 
             return _reused(view, prior, source, gold_config, bronze_config=bronze_config,
                            silver_config=source_configs.get("silver_config", DEFAULT_SILVER_CONFIG))
         if session is not None:
-            prepared = _prepare_blocks(video_id, load_integration_source, agent=agent, gold_config=gold_config,
-                                       bronze_config=bronze_config, integration_config=integration_config,
-                                       source_configs=source_configs, loaded_gold=session.loaded)
+            with trace.step("gold_planning") as timing:
+                prepared = _prepare_blocks(video_id, load_integration_source, agent=agent, gold_config=gold_config,
+                                           bronze_config=bronze_config, integration_config=integration_config,
+                                           source_configs=source_configs, loaded_gold=session.loaded)
+                if isinstance(prepared, NoUsefulGoldKnowledge):
+                    timing["outcome"] = "no_useful_knowledge"
         else:
             prepared = prepare_gold_integration(video_id, agent=agent, gold_config=gold_config,
                                                bronze_config=bronze_config, integration_config=integration_config,
@@ -247,7 +251,13 @@ def _integrate_source_knowledge(video_id, *, gold_config, bronze_config, agent, 
             return prepared
         if session is not None:
             check(type(prepared) is PreparedGoldBlocks, "PREPARED_GOLD_BLOCKS")
-            return _publish_prepared(prepared, _source_record, gold_config=gold_config, clock=clock,
-                                     source_configs=source_configs, bronze_config=bronze_config, session=session)
+            with trace.step("gold_commit") as timing:
+                result = _publish_prepared(prepared, _source_record, gold_config=gold_config, clock=clock,
+                                           source_configs=source_configs, bronze_config=bronze_config,
+                                           session=session)
+                timing.update(integration_id=result.integration.integration_id,
+                              gold_manifest=result.gold_reference.manifest_sha256,
+                              outcome="reused" if result.reused else "committed")
+                return result
         return commit_prepared_integration(prepared, gold_config=gold_config, bronze_config=bronze_config,
                                            clock=clock, **source_configs)

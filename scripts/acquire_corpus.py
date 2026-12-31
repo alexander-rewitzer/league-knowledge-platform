@@ -10,6 +10,7 @@ if __package__ in (None, ""):
 
 import league_knowledge_platform as core
 from league_knowledge_platform import defaults
+from league_knowledge_platform._corpus_trace import capture
 
 
 def main():
@@ -36,7 +37,8 @@ def main():
             caption_provider=primary, fallback_caption_provider=fallback,
             selection_capability=selection, bronze_config=core.BronzeConfig(root / defaults.BRONZE_ROOT),
         )
-        summary = service.resume_run(args.resume) if args.resume is not None else service.start_new_run()
+        with capture(root / defaults.CORPUS_TRACE_ROOT / "acquisition.jsonl", "acquisition"):
+            summary = service.resume_run(args.resume) if args.resume is not None else service.start_new_run()
         print(summary)
 
 

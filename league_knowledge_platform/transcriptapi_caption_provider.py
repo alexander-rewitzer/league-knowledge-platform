@@ -6,6 +6,7 @@ import json
 import os
 import re
 
+from . import _corpus_trace as trace
 from .models import _require_video_id
 from .transcript_models import (
     CaptionKind, CaptionSegment, CaptionTrack, ProviderTranscript, TranscriptUnavailableReason,
@@ -117,21 +118,23 @@ class TranscriptAPICaptionProvider:
     def _get(self, operation: str, video_id: str, **params) -> dict:
         if self._closed:
             raise CaptionProviderError(TranscriptFailureKind.CONFIGURATION)
-        try:
-            with self._session.get(
-                f"{_BASE_URL}/{operation}", params={"video_url": video_id, **params},
-                timeout=(DEFAULT_TRANSCRIPT_CONFIG.connect_timeout_seconds,
-                         DEFAULT_TRANSCRIPT_CONFIG.read_timeout_seconds),
-                allow_redirects=False, stream=True,
-            ) as response:
-                return self._read_response(response, video_id)
-        except self._requests.exceptions.Timeout:
-            raise CaptionProviderError(TranscriptFailureKind.TIMEOUT) from None
-        except (self._requests.exceptions.ChunkedEncodingError,
-                self._requests.exceptions.ContentDecodingError):
-            raise CaptionProviderError(TranscriptFailureKind.MALFORMED_RESPONSE) from None
-        except self._requests.exceptions.RequestException:
-            raise CaptionProviderError(TranscriptFailureKind.NETWORK) from None
+        with trace.step("caption_request", provider="transcriptapi", operation=operation) as timing:
+            try:
+                with self._session.get(
+                    f"{_BASE_URL}/{operation}", params={"video_url": video_id, **params},
+                    timeout=(DEFAULT_TRANSCRIPT_CONFIG.connect_timeout_seconds,
+                             DEFAULT_TRANSCRIPT_CONFIG.read_timeout_seconds),
+                    allow_redirects=False, stream=True,
+                ) as response:
+                    timing["http_status"] = response.status_code
+                    return self._read_response(response, video_id)
+            except self._requests.exceptions.Timeout:
+                raise CaptionProviderError(TranscriptFailureKind.TIMEOUT) from None
+            except (self._requests.exceptions.ChunkedEncodingError,
+                    self._requests.exceptions.ContentDecodingError):
+                raise CaptionProviderError(TranscriptFailureKind.MALFORMED_RESPONSE) from None
+            except self._requests.exceptions.RequestException:
+                raise CaptionProviderError(TranscriptFailureKind.NETWORK) from None
 
     def _read_response(self, response, video_id: str) -> dict:
         status = response.status_code

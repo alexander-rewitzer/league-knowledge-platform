@@ -17,6 +17,7 @@ from league_knowledge_platform import gold_commit
 from league_knowledge_platform import gold_history
 from scripts import prepare_corpus
 from scripts.prepare_corpus import _bronze_videos
+from scripts.report_corpus_trace import _events
 from retrieval_fixtures import FakeEmbedding
 from test_bronze import NOW, selected_source
 from test_gold_provenance import source_workspace
@@ -147,6 +148,12 @@ class PrepareCorpusTests(unittest.TestCase):
                 self.assertEqual(validate.call_count, 2)
                 self.assertEqual(load_gold_history(gold), history)
                 self.assertEqual(len(agent.requests), 4)
+                events = list(_events(root / defaults.CORPUS_TRACE_ROOT / "preparation.jsonl"))
+                for video in ("A", "B"):
+                    progress = {event["stage"]: event for event in events if event.get("video_id") == video}
+                    self.assertEqual(progress["silver_cleaning"]["outcome"], "reused")
+                    self.assertTrue(progress["segmentation"]["reused"])
+                    self.assertEqual(progress["source_artifact"]["outcome"], "reused")
 
                 fixture, _, bronze_path = source_workspace(root / "C", "C")
                 for key, destination in (
